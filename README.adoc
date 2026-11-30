@@ -282,6 +282,7 @@ For an in-process observation call `lock.reservationOwner()`.
 `AffinityLock.currentThreadReservation()` returns the calling thread's unique reservation.
 Both return empty when ownership is unavailable; neither reads the filesystem.
 An inherited affinity mask alone does not confer ownership.
+See link:docs/binding-verification.adoc[Verify thread binding] to check the owning thread's current mask.
 
 == Using AffinityThreadFactory
 
@@ -367,7 +368,3 @@ try (AffinityLock lock = AffinityLock.acquireLock("0")) { // prints a warning
     assertFalse(lock.bound);
 }
 ----
-
-== Verify thread binding
-
-See link:docs/binding-verification.adoc[Verify thread binding: behaviour and usage].
