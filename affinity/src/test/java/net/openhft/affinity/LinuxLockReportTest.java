@@ -8,13 +8,17 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.net.URI;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 import java.time.Instant;
 
@@ -43,6 +47,17 @@ class LinuxLockReportTest {
         assertTrue(row(RECORD + "tid=95\n", "42", NOW).startsWith("\tunknown\t"));
         assertTrue(row(RECORD.trim(), "42", NOW).startsWith("\tunknown\t"));
         assertTrue(row("42\n2026.02.31 at 12:00:00 UTC", "42", NOW).startsWith("\tunknown\t"));
+    }
+
+    @Test void missingRecordCanBeObservedWithoutUnixFileAttributes() throws Exception {
+        URI zip = URI.create("jar:" + temp.resolve("locks.zip").toUri());
+        try (FileSystem fs = FileSystems.newFileSystem(zip, Collections.singletonMap("create", "true"))) {
+            Path root = fs.getPath("/");
+            LinuxLockReport report = new LinuxLockReport(root, root);
+            assertTrue(report.columns(8).startsWith("\tno-record\t"));
+            Files.write(root.resolve("cpu-8.lock"), RECORD.getBytes(StandardCharsets.UTF_8));
+            assertTrue(report.columns(8).startsWith("\tunknown\t"));
+        }
     }
 
     @Test @EnabledOnOs(OS.LINUX) void observesAnExternalHolderWithoutReleasingItsLock() throws Exception {

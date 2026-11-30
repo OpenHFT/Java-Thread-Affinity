@@ -10,7 +10,6 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.text.ParsePosition;
@@ -39,12 +38,10 @@ final class LinuxLockReport {
     String columns(int cpu) {
         Path path = directory.resolve("cpu-" + cpu + ".lock");
         try {
-            String identity;
-            try {
-                identity = fileIdentity(path);
-            } catch (NoSuchFileException missing) {
+            // The absence of the path can be observed on filesystems without Unix attributes.
+            if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS))
                 return empty(Files.isDirectory(directory) ? "no-record" : UNKNOWN);
-            }
+            String identity = fileIdentity(path);
             String self = Files.readSymbolicLink(proc.resolve("self")).toString();
             // A procfs mounted in an ancestor PID namespace can give different PID numbers.
             boolean localView;
