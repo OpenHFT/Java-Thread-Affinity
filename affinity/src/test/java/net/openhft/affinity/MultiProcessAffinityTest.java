@@ -13,11 +13,14 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -67,6 +70,101 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
         } finally {
             affinityLockerProcess.destroy();
             waitForProcessToEnd(5, "Affinity locker process", affinityLockerProcess, false);
+        }
+    }
+
+    @Test
+    void lockFileFollowsTheNativeThreadThatBindsAReservation() throws Exception {
+        int cpu = AffinityLock.BASE_AFFINITY.nextSetBit(1);
+        assumeTrue(cpu > 0 && cpu < Long.SIZE - 1);
+        Path dir = folder.toPath();
+        Process peer = JavaProcessBuilder.create(OwnerHandoff.class)
+                .withJvmArguments("-Djava.io.tmpdir=" + folder,
+                        "-Daffinity.reserved=" + BigInteger.ONE.shiftLeft(cpu).toString(16))
+                .withProgramArguments(dir.toString(), Integer.toString(cpu)).start();
+        try {
+            List<String> reservation = checkOwner(dir, cpu, "reserved");
+            assertEquals(reservation.get(3).substring("acquiredAt=".length()),
+                    reservation.get(4).substring("ownerSince=".length()));
+            Files.createFile(dir.resolve("bind"));
+            List<String> bound = checkOwner(dir, cpu, "bound");
+            assertNotEquals(reservation.get(2), bound.get(2));
+            assertEquals(reservation.get(1), bound.get(1));
+            assertEquals(reservation.get(3), bound.get(3));
+            assertTrue(java.time.Instant.parse(bound.get(4).substring("ownerSince=".length()))
+                    .isAfter(java.time.Instant.parse(reservation.get(4).substring("ownerSince=".length()))));
+            try (AffinityLock contender = AffinityLock.acquireLock(new int[]{cpu})) {
+                assertFalse(contender.isBound());
+            }
+            Files.createFile(dir.resolve("release"));
+            waitForProcessToEnd(10, "owner handoff", peer);
+            try (AffinityLock contender = AffinityLock.acquireLock(new int[]{cpu})) {
+                assertEquals(cpu, contender.cpuId());
+                assertTrue(contender.isBound());
+            }
+        } finally {
+            peer.destroyForcibly();
+            peer.waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static List<String> checkOwner(Path dir, int cpu, String phase) throws Exception {
+        awaitFile(dir.resolve(phase));
+        List<String> owner = Files.readAllLines(dir.resolve("cpu-" + cpu + ".lock"));
+        List<String> expected = Files.readAllLines(dir.resolve(phase + ".owner"));
+        assertEquals(expected.get(0), owner.get(0));
+        assertFalse(owner.get(1).isEmpty());
+        assertEquals("tid=" + expected.get(1), owner.get(2));
+        assertEquals(Integer.parseInt(owner.get(0)), LockCheck.getProcessForCpu(cpu));
+        assertTrue(new File("/proc/" + expected.get(0) + "/task/" + expected.get(1)).isDirectory());
+        assertEquals("acquiredAt=" + expected.get(2), owner.get(3));
+        assertEquals("ownerSince=" + expected.get(3), owner.get(4));
+        return owner;
+    }
+
+    private static void awaitFile(Path path) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!Files.exists(path)) {
+            if (System.nanoTime() >= deadline)
+                throw new IOException("Timed out waiting for " + path);
+            Thread.sleep(10);
+        }
+    }
+
+    static class OwnerHandoff {
+        public static void main(String[] args) throws Exception {
+            Path dir = new File(args[0]).toPath();
+            try (AffinityLock lock = AffinityLock.acquireLock(false)) {
+                assertEquals(Integer.parseInt(args[1]), lock.cpuId());
+                publishOwner(dir, "reserved", lock);
+                awaitFile(dir.resolve("bind"));
+                FutureTask<Void> transfer = new FutureTask<>(() -> {
+                    Thread.currentThread().interrupt();
+                    lock.bind();
+                    assertTrue(Thread.interrupted());
+                    try {
+                        publishOwner(dir, "bound", lock);
+                        awaitFile(dir.resolve("release"));
+                    } finally {
+                        lock.release();
+                    }
+                    return null;
+                });
+                new Thread(transfer, "bound-worker").start();
+                transfer.get(15, TimeUnit.SECONDS);
+            }
+        }
+
+        private static void publishOwner(Path dir, String phase, AffinityLock lock) throws IOException {
+            ReservationOwner owner = lock.reservationOwner().get();
+            assertSame(owner, AffinityLock.currentThreadReservation().get());
+            assertEquals(lock.cpuId(), owner.cpuId());
+            assertEquals(LockCheck.getPID(), owner.processId());
+            assertEquals(Affinity.getThreadId(), owner.nativeThreadId());
+            Files.write(dir.resolve(phase + ".owner"), java.util.Arrays.asList(
+                    Long.toString(owner.processId()), Integer.toString(owner.nativeThreadId()),
+                    owner.acquiredAt().toString(), owner.ownerSince().toString()));
+            Files.createFile(dir.resolve(phase));
         }
     }
 

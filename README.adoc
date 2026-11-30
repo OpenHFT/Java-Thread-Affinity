@@ -270,25 +270,18 @@ System.setProperty("java.io.tmpdir", "/path/to/dir");
 
 === Debugging affinity state
 
-For a detailed of view of the current affinity state (as seen by the library), execute the following script on Linux systems:
+On Linux the first two lines of `cpu-N.lock` contain the PID and original acquisition date.
+Named fields record the native owner TID (`tid`), UTC acquisition instant (`acquiredAt`),
+current owner's start instant (`ownerSince`), and writer PID namespace (`pidNamespace`).
+Subtract either instant from the observation time for the reservation age or current owner's tenure.
+A handoff updates the TID and owner start time. Files can survive a killed process.
+The kernel file lock decides whether a CPU remains reserved.
+External observers must use the same lock directory and account for PID namespaces.
 
-[source]
-----
-# change to the affinity lock-file directory (defaults to system property java.io.tmpdir)
-$ cd /tmp
-
-# dump affinity state
-$ for i in "$(ls cpu-*)"; 
-      do PID="$(cat $i | head -n1)"; TIMESTAMP="$(cat $i | tail -n1)"; 
-      echo "pid $PID locked at $TIMESTAMP in $i"; taskset -cp $PID; 
-      cat "/proc/$PID/cmdline"; echo; echo 
-  done
-
-  pid 14584 locked at 2017.10.30 at 10:33:24 GMT in cpu-3.lock
-  pid 14584's current affinity list: 3
-  /opt/jdk1.8.0_141/bin/java ...
-
-----
+For an in-process observation call `lock.reservationOwner()`.
+`AffinityLock.currentThreadReservation()` returns the calling thread's unique reservation.
+Both return empty when ownership is unavailable; neither reads the filesystem.
+An inherited affinity mask alone does not confer ownership.
 
 == Using AffinityThreadFactory
 

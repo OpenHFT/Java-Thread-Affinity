@@ -77,7 +77,14 @@ public enum Affinity {
         } catch (RuntimeException | LinkageError unavailable) {
             mask = "unknown:" + unavailable.getClass().getSimpleName();
         }
-        return "thread=" + Thread.currentThread().getName() + "; backend="
+        String tid;
+        try {
+            int nativeId = AFFINITY_IMPL.getThreadId();
+            tid = nativeId > 0 ? Integer.toString(nativeId) : "unknown";
+        } catch (RuntimeException | LinkageError unavailable) {
+            tid = "unknown";
+        }
+        return "thread=" + Thread.currentThread().getName() + "; tid=" + tid + "; backend="
                 + AFFINITY_IMPL.getClass().getSimpleName() + "; allowed_mask=" + mask;
     }
 

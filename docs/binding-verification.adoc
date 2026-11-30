@@ -30,3 +30,6 @@ mask changes, CPU offlining or migration within a subsequently widened mask.
 Whole-core reservations still bind the owning thread to one logical CPU, matching
 the current library's bindWholeCore implementation. Cross-process exclusivity,
 OS scheduling/latency and future mask stability are not certified here.
+
+Use the native TID from the thread description to correlate Linux observations with the owner record.
+See link:../README.adoc#_debugging_affinity_state[Linux reservation and handoff timestamps].

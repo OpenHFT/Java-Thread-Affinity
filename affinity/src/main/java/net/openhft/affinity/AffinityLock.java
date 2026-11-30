@@ -10,6 +10,7 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Optional;
 import java.io.Closeable;
 import java.io.File;
 import java.util.Arrays;
@@ -72,6 +73,7 @@ public class AffinityLock implements Closeable {
     boolean bound = false;
     @Nullable
     Thread assignedThread;
+    private int reservedSibling;
     Throwable boundHere;
     private boolean resetAffinity = true;
 
@@ -359,7 +361,10 @@ public class AffinityLock implements Closeable {
      * @param wholeCore whether to reserve all the thread in the same core.
      */
     final void assignCurrentThread(boolean bind, boolean wholeCore) {
+        reservedSibling = wholeCore ? cpuId2 : 0;
         assignedThread = Thread.currentThread();
+        if (wholeCore && !bind)
+            lockInventory.assignWholeCore(cpuId);
         if (bind)
             bind(wholeCore);
     }
@@ -377,6 +382,13 @@ public class AffinityLock implements Closeable {
      * @param wholeCore if true, also reserve the whole core.
      */
     public void bind(boolean wholeCore) {
+        synchronized (lockInventory) {
+            bindToCurrentThread(wholeCore);
+        }
+    }
+
+    private void bindToCurrentThread(boolean wholeCore) {
+        Thread previousOwner = assignedThread;
         if (bound && assignedThread != null && assignedThread.isAlive())
             throw new IllegalStateException("cpu " + cpuId + " already bound to " + assignedThread);
 
@@ -394,6 +406,11 @@ public class AffinityLock implements Closeable {
             BitSet affinity = new BitSet();
             affinity.set(cpuId, true);
             Affinity.setAffinity(affinity);
+            if (previousOwner != null && previousOwner != Thread.currentThread()) {
+                if (reservedSibling > 0)
+                    lockInventory.transferSibling(reservedSibling);
+                LockCheck.ownerChanged(cpuId, reservedSibling);
+            }
         }
     }
 
@@ -453,6 +470,21 @@ public class AffinityLock implements Closeable {
             release();
         }
         super.finalize();
+    }
+
+    /**
+     * Immutable observation of this reservation. Empty when there is no active
+     * owner record, including on backends without Linux lock records.
+     */
+    public Optional<ReservationOwner> reservationOwner() {
+        synchronized (lockInventory) {
+            return Optional.ofNullable(assignedThread == null ? null : LockCheck.owner(cpuId));
+        }
+    }
+
+    /** The unique reservation held by the caller, including a reserved whole core. */
+    public static Optional<ReservationOwner> currentThreadReservation() {
+        return LOCK_INVENTORY.currentThreadReservation();
     }
 
     /**

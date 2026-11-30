@@ -55,7 +55,12 @@ class BindingCheckTest {
     }
     @Test void threadDescriptionDoesNotChangeMask() {
         BitSet before = Affinity.getAffinity();
-        assertTrue(Affinity.describeCurrentThread().contains("allowed_mask="));
+        String description = Affinity.describeCurrentThread();
+        assertTrue(description.contains("allowed_mask="));
+        if (LockCheck.IS_LINUX && !(Affinity.getAffinityImpl() instanceof NullAffinity))
+            assertTrue(description.contains("; tid=" + Affinity.getThreadId() + ";"));
+        else
+            assertTrue(description.contains("; tid="));
         assertEquals(before, Affinity.getAffinity());
     }
     @Test void realPublicCheckDoesNotAcquireOrRelease() {
