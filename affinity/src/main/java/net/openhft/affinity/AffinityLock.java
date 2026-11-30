@@ -15,6 +15,7 @@ import java.io.Closeable;
 import java.io.File;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Locale;
 
 /**
  * This utility class support locking a thread to a single core, or reserving a whole core for a
@@ -228,20 +229,25 @@ public class AffinityLock implements Closeable {
      * <ul>
      *     <li>"N" being a positive integer means allocate this CPU,</li>
      *     <li>"last" or "last-N" means allocate from the end,</li>
-     *     <li>"csv:1,2,5,6" eg means allocate first free core from the provided</li>
+     *     <li>"csv:1,2,5,6" means allocate the first available CPU in that list</li>
      *     <li>"any" means allow any</li>
      *     <li>"none" or null means</li>
      *     <li>"0" is not allowed</li>
      * </ul>
+     * The description is case-insensitive and surrounding whitespace is ignored.
+     * CSV entries may have surrounding whitespace. Trailing commas are ignored after a CPU ID.
+     * A missing ID before another entry, or a list with no IDs, is invalid.
      *
      * @param desc of which cpu to pick
      * @return the AffinityLock obtained
+     * @throws IllegalArgumentException if the description cannot be parsed, including a "csv:" list that is
+     *                                  empty or has an entry that is not an integer
      */
     public static AffinityLock acquireLock(String desc) {
         if (desc == null)
             return LOCK_INVENTORY.noLock();
 
-        desc = desc.toLowerCase();
+        desc = desc.trim().toLowerCase(Locale.ROOT);
         int cpuId;
         if (desc.startsWith("last")) {
             String last = desc.substring(4);
@@ -261,9 +267,16 @@ public class AffinityLock implements Closeable {
 
         } else if (desc.startsWith("csv:")) {
             String content = desc.substring(4);
-            int[] cpus = Arrays.stream(content.split(","))
-                    .map(String::trim)
-                    .mapToInt(Integer::parseInt).toArray();
+            int[] cpus;
+            try {
+                cpus = Arrays.stream(content.split(","))
+                        .map(String::trim)
+                        .mapToInt(Integer::parseInt).toArray();
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Cannot parse '" + desc + "'", e);
+            }
+            if (cpus.length == 0)
+                throw new IllegalArgumentException("Cannot parse '" + desc + "'");
 
             return acquireLock(cpus);
 
