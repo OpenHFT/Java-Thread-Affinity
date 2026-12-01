@@ -320,21 +320,27 @@ public class LinuxHelper {
             return 1L << (cpu % __NCPUBITS);
         }
 
+        private NativeLong wordForCpu(int cpu) {
+            if (cpu < 0 || cpu >= __CPU_SETSIZE)
+                throw new IllegalArgumentException("CPU " + cpu + " is outside cpu_set_t, which holds CPUs 0 to " + (__CPU_SETSIZE - 1));
+            return __bits[__CPUELT(cpu)];
+        }
+
         @SuppressWarnings("UnusedDeclaration")
         public static void __CPU_SET(int cpu, cpu_set_t cpuset) {
-            cpuset.__bits[__CPUELT(cpu)].setValue(
-                    cpuset.__bits[__CPUELT(cpu)].longValue() | __CPUMASK(cpu));
+            NativeLong word = cpuset.wordForCpu(cpu);
+            word.setValue(word.longValue() | __CPUMASK(cpu));
         }
 
         @SuppressWarnings("UnusedDeclaration")
         public static void __CPU_CLR(int cpu, cpu_set_t cpuset) {
-            cpuset.__bits[__CPUELT(cpu)].setValue(
-                    cpuset.__bits[__CPUELT(cpu)].longValue() & ~__CPUMASK(cpu));
+            NativeLong word = cpuset.wordForCpu(cpu);
+            word.setValue(word.longValue() & ~__CPUMASK(cpu));
         }
 
         @SuppressWarnings("UnusedDeclaration")
         public static boolean __CPU_ISSET(int cpu, cpu_set_t cpuset) {
-            return (cpuset.__bits[__CPUELT(cpu)].longValue() & __CPUMASK(cpu)) != 0;
+            return (cpuset.wordForCpu(cpu).longValue() & __CPUMASK(cpu)) != 0;
         }
 
         @Override
