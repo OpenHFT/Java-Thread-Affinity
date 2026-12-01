@@ -27,6 +27,7 @@ import static net.openhft.affinity.impl.VanillaCpuLayout.MAX_CPUS_SUPPORTED;
 
 public class FileLockBasedLockChecker implements LockChecker {
 
+    private static final int MAX_META_BYTES = 512;
     private static final int MAX_LOCK_RETRIES = 5;
     private static final ThreadLocal<SimpleDateFormat> dfTL = ThreadLocal.withInitial(() -> new SimpleDateFormat("yyyy.MM" + ".dd 'at' HH:mm:ss z"));
     private static final Logger LOGGER = LoggerFactory.getLogger(FileLockBasedLockChecker.class);
@@ -192,6 +193,15 @@ public class FileLockBasedLockChecker implements LockChecker {
         }
     }
 
+    private static int prefixLength(byte[] encoded, int available) {
+        if (available <= MAX_META_BYTES)
+            return available;
+        int end = MAX_META_BYTES;
+        while (end > 0 && (encoded[end] & 0xc0) == 0x80)
+            end--;
+        return end;
+    }
+
     @Override
     public synchronized boolean releaseLock(int id) {
         if (locks[id] != null) {
@@ -224,27 +234,55 @@ public class FileLockBasedLockChecker implements LockChecker {
 
         OwnerRecord lr = locks[id];
         if (lr != null) {
+            // Use the same non-interruptible descriptor when the lock is held.
             lr.file.seek(0);
-            return lr.file.readLine();
+            return readMetaInfo(file, lr.file::read);
         } else {
             try (FileChannel fc = FileChannel.open(file.toPath(), READ)) {
-                return readMetaInfoFromLockFileChannel(file, fc);
+                return readMetaInfo(file, (buf, off, len) -> fc.read(ByteBuffer.wrap(buf, off, len), off));
             } catch (NoSuchFileException e) {
                 return null;
             }
         }
     }
 
-    private String readMetaInfoFromLockFileChannel(File lockFile, FileChannel lockFileChannel) throws IOException {
-        ByteBuffer buffer = ByteBuffer.allocate(64);
-        int len = lockFileChannel.read(buffer, 0);
-        String content = len < 1 ? "" : new String(buffer.array(), 0, len, StandardCharsets.UTF_8);
-        if (content.isEmpty()) {
+    private interface ByteReader {
+        int read(byte[] buf, int pos, int len) throws IOException;
+    }
+
+    /**
+     * Reads the first line of the lock file, which holds the meta info written by {@link OwnerRecord#writeOwner}.
+     * Metadata is limited to 512 UTF-8 bytes. A file without a newline (e.g. truncated, or written by another tool) yields
+     * its bounded prefix, and a trailing carriage return (a {@code %n} written on Windows) is removed.
+     *
+     * @return the meta info, or {@code null} if the lock file is empty
+     */
+    private static String readMetaInfo(File lockFile, ByteReader reader) throws IOException {
+        byte[] bytes = new byte[MAX_META_BYTES + 1];
+        int pos = 0;
+        int lineEnd = -1;
+        while (pos < bytes.length) {
+            int len = reader.read(bytes, pos, bytes.length - pos);
+            if (len < 1)
+                break;
+            for (int i = pos; i < pos + len; i++) {
+                if (bytes[i] == '\n') {
+                    lineEnd = i;
+                    break;
+                }
+            }
+            pos += len;
+            if (lineEnd >= 0)
+                break;
+        }
+        int end = lineEnd >= 0 ? lineEnd : prefixLength(bytes, pos);
+        if (end > 0 && bytes[end - 1] == '\r')
+            end--;
+        if (pos == 0) {
             LOGGER.warn("Empty lock file {}", lockFile.getAbsolutePath());
             return null;
         }
-        int newline = content.indexOf('\n');
-        return newline < 0 ? null : content.substring(0, newline);
+        return new String(bytes, 0, end, StandardCharsets.UTF_8);
     }
 
     @NotNull
