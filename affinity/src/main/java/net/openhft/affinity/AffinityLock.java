@@ -29,6 +29,7 @@ public class AffinityLock implements Closeable {
     // TODO It seems like on virtualized platforms .availableProcessors() value can change at
     // TODO runtime. We should think about how to adopt to such change
     public static final int PROCESSORS;
+    static final CpuSelectionOrder CPU_SELECTION_ORDER;
 
     public static final BitSet BASE_AFFINITY;
     public static final BitSet RESERVED_AFFINITY;
@@ -48,6 +49,7 @@ public class AffinityLock implements Closeable {
             LOGGER.warn("Unable to load /proc/cpuinfo", e);
         }
         PROCESSORS = processors;
+        CPU_SELECTION_ORDER = CpuSelectionOrder.detect(PROCESSORS);
         BASE_AFFINITY = Affinity.getAffinity();
         RESERVED_AFFINITY = getReservedAffinity0();
         LOCK_INVENTORY = new LockInventory(cpuLayout == null ? new NoCpuLayout(PROCESSORS) : cpuLayout);
@@ -217,20 +219,38 @@ public class AffinityLock implements Closeable {
     }
 
     /**
-     * Allocate from the end.
+     * Request a CPU from the end of the layout. An offset of one requests the last selectable
+     * performance CPU (CPU {@code PROCESSORS - 1} on uniform topologies, or the last P-core
+     * before E-cores on hybrid topologies). CPU {@code 0} remains reserved for the OS, so the
+     * valid range is {@code 1..PROCESSORS - 1}.
+     * <p>
+     * This method counts from one, whereas the {@code "last-N"} description of
+     * {@link #acquireLock(String)} counts from zero, so {@code acquireLockLastMinus(1)} requests the same CPU
+     * as {@code "last"} and {@code acquireLockLastMinus(N + 1)} requests the same positive CPU as {@code "last-N"}.
      *
-     * @param n positive number to allocate from.
-     * @return the lock acquired
+     * @param n one-based offset from the end
+     * @return an unallocated lock if the offset is outside {@code 1..PROCESSORS - 1}, otherwise the result of the CPU request
      */
     public static AffinityLock acquireLockLastMinus(int n) {
-        return acquireLock(true, PROCESSORS - n, AffinityStrategies.ANY);
+        int cpuId = resolveLastMinusCpu(n);
+        if (cpuId <= 0) {
+            LOGGER.warn("acquireLockLastMinus(n) needs n between 1 and {}: {}", PROCESSORS - 1, n);
+            return LOCK_INVENTORY.noLock();
+        }
+        return acquireLock(true, cpuId, AffinityStrategies.ANY);
+    }
+
+    static int resolveLastMinusCpu(int n) {
+        return CPU_SELECTION_ORDER.resolveLastMinus(n);
     }
 
     /**
      * Use a description to allocate a cpu.
      * <ul>
      *     <li>"N" being a positive integer means allocate this CPU,</li>
-     *     <li>"last" or "last-N" means allocate from the end,</li>
+     *     <li>"last" means the last selectable performance CPU ({@code PROCESSORS - 1} on uniform
+     *     topologies), and "last-N" selects the N-th preceding CPU, matching
+     *     {@link #acquireLockLastMinus(int) acquireLockLastMinus(N + 1)},</li>
      *     <li>"csv:1,2,5,6" means allocate the first available CPU in that list</li>
      *     <li>"any" means allow any</li>
      *     <li>"none" or null means</li>
@@ -265,7 +285,7 @@ public class AffinityLock implements Closeable {
             if (lastN > 0)
                 throw new IllegalArgumentException("Cannot parse '" + desc + "'");
 
-            cpuId = PROCESSORS + lastN - 1;
+            cpuId = resolveLastMinusCpu(1 - lastN);
 
         } else if (desc.startsWith("csv:")) {
             String content = desc.substring(4);

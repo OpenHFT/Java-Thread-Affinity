@@ -240,10 +240,15 @@ class LockInventory {
         final boolean specificCpuRequested = !isAnyCpu(cpuId);
         String unavailable = null;
         try {
-            if (specificCpuRequested && cpuId != 0) {
+            if (specificCpuRequested) {
                 if (isOutOfRange(cpuId)) {
                     LOGGER.warn("Unable to acquire lock on CPU {} for thread {}: out of range 0..{}; no CPU taken",
                             cpuId, Thread.currentThread(), logicalCoreLocks.length - 1);
+                    return noLock();
+                }
+                if (cpuId == 0) {
+                    LOGGER.warn("Unable to acquire lock on CPU 0 for thread {}: valid range is 1..{}; no CPU taken",
+                            Thread.currentThread(), logicalCoreLocks.length - 1);
                     return noLock();
                 }
 

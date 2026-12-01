@@ -49,7 +49,7 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
                 .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
                 .withProgramArguments("last").start();
         try {
-            int lastCpuId = AffinityLock.PROCESSORS - 1;
+            int lastCpuId = AffinityLock.resolveLastMinusCpu(1);
 
             // wait for the CPU to be locked
             long endTime = System.currentTimeMillis() + 5_000;
@@ -211,7 +211,7 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
         waitForProcessToEnd(5, "Locking process", process);
         // We should be able to acquire the lock despite the other process not explicitly releasing it
         try (final AffinityLock acquired = AffinityLock.acquireLock("last")) {
-            assertEquals(AffinityLock.PROCESSORS - 1, acquired.cpuId());
+            assertEquals(AffinityLock.resolveLastMinusCpu(1), acquired.cpuId());
         }
     }
 

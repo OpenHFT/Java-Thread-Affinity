@@ -400,6 +400,9 @@ try (AffinityLock lock = AffinityLock.acquireLockLastMinus(n)) {
 }
 ----
 
+`acquireLockLastMinus(n)` accepts `1..PROCESSORS - 1` (keeping CPU `0` reserved) and selects from the end of the layout, preferring performance (P-core) CPUs before efficiency (E-core) CPUs on hybrid topologies and falling back to reverse CPU order (`PROCESSORS - n`) on uniform topologies.
+The `"last-N"` description below counts from zero instead: `"last"` requests the same CPU as `acquireLockLastMinus(1)` and `"last-1"` requests the same CPU as `acquireLockLastMinus(2)`.
+
 === Question: how to use a configuration file to set the cpuId
 
 I have the cpuId in a configuration file, how can I set it using a string?

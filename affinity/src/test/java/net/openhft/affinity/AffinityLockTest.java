@@ -288,17 +288,19 @@ class AffinityLockTest extends BaseAffinityTest {
         if (!Utilities.ISLINUX) {
             return;
         }
+        int lastCpu = AffinityLock.resolveLastMinusCpu(1);
+        int secondLastCpu = AffinityLock.resolveLastMinusCpu(2);
         try (AffinityLock lock = AffinityLock.acquireLock("last")) {
             assertNotNull(lock);
-            assertEquals(PROCESSORS - 1, Affinity.getCpu());
+            assertEquals(lastCpu, Affinity.getCpu());
         }
         try (AffinityLock lock = AffinityLock.acquireLock("last")) {
             assertNotNull(lock);
-            assertEquals(PROCESSORS - 1, Affinity.getCpu());
+            assertEquals(lastCpu, Affinity.getCpu());
         }
         try (AffinityLock lock = AffinityLock.acquireLock("last-1")) {
             assertNotNull(lock);
-            assertEquals(PROCESSORS - 2, Affinity.getCpu());
+            assertEquals(secondLastCpu, Affinity.getCpu());
         }
         try (AffinityLock lock = AffinityLock.acquireLock("1")) {
             assertNotNull(lock);
