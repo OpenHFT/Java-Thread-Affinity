@@ -59,6 +59,8 @@ public class LinuxHelper {
 
     /**
      * Sets the CPU affinity mask of the calling thread.
+     *
+     * @throws IllegalArgumentException if {@code affinity} is empty or sets a CPU at or above 1024
      */
     public static void sched_setaffinity(final BitSet affinity) {
         sched_setaffinity(0, affinity);
@@ -66,8 +68,19 @@ public class LinuxHelper {
 
     /**
      * Sets affinity for the thread identified by {@code pid}; zero selects the calling thread.
+     *
+     * @throws IllegalArgumentException if {@code affinity} is empty or sets a CPU at or above the
+     *                                  {@code cpu_set_t} size of 1024
      */
     public static void sched_setaffinity(final int pid, final BitSet affinity) {
+        if (affinity.isEmpty()) {
+            throw new IllegalArgumentException("Cannot set zero affinity");
+        }
+        final int outside = affinity.nextSetBit(cpu_set_t.__CPU_SETSIZE);
+        if (outside >= 0) {
+            throw new IllegalArgumentException("CPU " + outside +
+                    " is outside cpu_set_t, which holds CPUs 0 to " + (cpu_set_t.__CPU_SETSIZE - 1));
+        }
         final CLibrary lib = CLibrary.INSTANCE;
         final cpu_set_t cpuset = new cpu_set_t();
         final int size = version.isSameOrNewer(VERSION_2_6) ? cpu_set_t.SIZE_OF_CPU_SET_T : NativeLong.SIZE;
