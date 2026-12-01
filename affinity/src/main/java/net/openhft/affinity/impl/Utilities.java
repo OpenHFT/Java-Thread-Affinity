@@ -3,8 +3,6 @@
  */
 package net.openhft.affinity.impl;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintWriter;
 import java.util.BitSet;
 
 /*
@@ -19,33 +17,44 @@ public final class Utilities {
     }
 
     /**
-     * Creates a hexademical representation of the bit set
+     * Creates a hexadecimal representation of the bit set, most significant bit first,
+     * as used for a CPU mask: bit {@code n} is CPU {@code n}. Every 64-bit word below the
+     * highest one is padded with leading zeros to 16 digits, so the result is unambiguous
+     * for masks that reach CPU 64 or above. An empty bit set gives an empty string.
      *
      * @param set the bit set to convert
-     * @return the hexademical string representation
+     * @return the hexadecimal string representation
      */
     public static String toHexString(final BitSet set) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        PrintWriter writer = new PrintWriter(out);
-        final long[] longs = set.toLongArray();
-        for (long aLong : longs) {
-            writer.write(Long.toHexString(aLong));
-        }
-        writer.flush();
-
-        return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        return toString(set, 4);
     }
 
+    /**
+     * Creates a binary representation of the bit set, most significant bit first.
+     * Every 64-bit word below the highest one is padded with leading zeros to 64 digits.
+     * An empty bit set gives an empty string.
+     *
+     * @param set the bit set to convert
+     * @return the binary string representation
+     */
     public static String toBinaryString(BitSet set) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        PrintWriter writer = new PrintWriter(out);
-        final long[] longs = set.toLongArray();
-        for (long aLong : longs) {
-            writer.write(Long.toBinaryString(aLong));
-        }
-        writer.flush();
+        return toString(set, 1);
+    }
 
-        return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+    private static String toString(BitSet set, int bitsPerDigit) {
+        final long[] longs = set.toLongArray();
+        final int digitsPerWord = 64 / bitsPerDigit;
+        final StringBuilder sb = new StringBuilder(longs.length * digitsPerWord);
+        for (int i = longs.length - 1; i >= 0; i--) {
+            String word = bitsPerDigit == 4 ? Long.toHexString(longs[i]) : Long.toBinaryString(longs[i]);
+            if (i < longs.length - 1) {
+                for (int pad = word.length(); pad < digitsPerWord; pad++) {
+                    sb.append('0');
+                }
+            }
+            sb.append(word);
+        }
+        return sb.toString();
     }
 
     public static boolean is64Bit() {
