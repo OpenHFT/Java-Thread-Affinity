@@ -30,7 +30,7 @@ class LockInventory {
      * The locks belonging to physical cores. Since a physical core can host multiple logical cores
      * the relationship is one to many.
      */
-    private final NavigableMap<Integer, AffinityLock[]> physicalCoreLocks = new TreeMap<>();
+    private NavigableMap<Integer, AffinityLock[]> physicalCoreLocks;
     private CpuLayout cpuLayout;
     /**
      * The lock belonging to each logical core. 1-to-1 relationship
@@ -185,24 +185,35 @@ class LockInventory {
         if (cpuLayout.equals(this.cpuLayout)) {
             return;
         }
-        reset(cpuLayout);
-        for (int i = 0; i < cpuLayout.cpus(); i++) {
+        AffinityLock[] nextLogical = new AffinityLock[cpuLayout.cpus()];
+        NavigableMap<Integer, AffinityLock[]> nextPhysical = new TreeMap<>();
+        for (int i = 0; i < nextLogical.length; i++) {
             final boolean base = AffinityLock.BASE_AFFINITY.get(i);
             final boolean reservable = AffinityLock.RESERVED_AFFINITY.get(i);
             LOGGER.trace("cpu {} base={} reservable= {}", i, base, reservable);
-            assert logicalCoreLocks != null;
             @SuppressWarnings("resource")
-            AffinityLock lock = logicalCoreLocks[i] = newLock(i, cpuLayout.pair(i), base, reservable);
+            AffinityLock lock = nextLogical[i] = newLock(i, cpuLayout.pair(i), base, reservable);
 
             int layoutId = lock.cpuId();
-            int physicalCore = toPhysicalCore(layoutId);
-            AffinityLock[] locks = physicalCoreLocks.get(physicalCore);
+            int physicalCore = toPhysicalCore(cpuLayout, layoutId);
+            AffinityLock[] locks = nextPhysical.get(physicalCore);
             if (locks == null) {
-                physicalCoreLocks.put(physicalCore, locks = new AffinityLock[cpuLayout.threadsPerCore()]);
+                nextPhysical.put(physicalCore, locks = new AffinityLock[cpuLayout.threadsPerCore()]);
             }
-            locks[cpuLayout.threadId(layoutId)] = lock;
+            int threadId = cpuLayout.threadId(layoutId);
+            if (threadId < 0 || threadId >= locks.length)
+                throw new IllegalArgumentException("cpu " + layoutId + " has threadId " + threadId
+                        + " but threadsPerCore is " + locks.length);
+            locks[threadId] = lock;
         }
-        shrink(physicalCoreLocks);
+        shrink(nextPhysical);
+        this.cpuLayout = cpuLayout;
+        logicalCoreLocks = nextLogical;
+        physicalCoreLocks = nextPhysical;
+    }
+
+    private static int toPhysicalCore(CpuLayout cpuLayout, int layoutId) {
+        return cpuLayout.socketId(layoutId) * cpuLayout.coresPerSocket() + cpuLayout.coreId(layoutId);
     }
 
     /**
@@ -425,18 +436,12 @@ class LockInventory {
         return new AffinityLock(cpuId, cpuId2, base, reservable, this);
     }
 
-    private void reset(CpuLayout cpuLayout) {
-        this.cpuLayout = cpuLayout;
-        this.logicalCoreLocks = new AffinityLock[cpuLayout.cpus()];
-        this.physicalCoreLocks.clear();
-    }
-
     private boolean isOutOfRange(int cpuId) {
         return cpuId < 0 || cpuId >= logicalCoreLocks.length;
     }
 
     private int toPhysicalCore(int layoutId) {
-        return cpuLayout.socketId(layoutId) * cpuLayout.coresPerSocket() + cpuLayout.coreId(layoutId);
+        return toPhysicalCore(cpuLayout, layoutId);
     }
 
     private void releaseAffinityLock(final Thread t, final AffinityLock al, final String format) {
