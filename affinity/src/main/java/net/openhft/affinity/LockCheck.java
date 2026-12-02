@@ -85,6 +85,20 @@ public enum LockCheck {
         return replacePid(cpu, cpu2, getPID());
     }
 
+    static ReservationOwner owner(int cpu) {
+        return cpu >= 0 && canOSSupportOperation() ? lockChecker.owner(cpu) : null;
+    }
+
+    static void ownerChanged(int cpu, int cpu2) {
+        if (canOSSupportOperation()) {
+            try {
+                lockChecker.updateOwner(cpu, cpu2, Long.toString(getPID()));
+            } catch (IOException e) {
+                LOGGER.warn("Unable to update owner metadata for CPU {}", cpu, e);
+            }
+        }
+    }
+
     public static void releaseLock(int cpu) {
         lockChecker.releaseLock(cpu);
     }

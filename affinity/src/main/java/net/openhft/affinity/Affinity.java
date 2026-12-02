@@ -68,6 +68,26 @@ public enum Affinity {
         AFFINITY_IMPL = impl;
     }
 
+    /** Read-only point-in-time description; a sampled CPU is not proof of a binding. */
+    public static String describeCurrentThread() {
+        String mask;
+        try {
+            BitSet observed = AFFINITY_IMPL.getAffinity();
+            mask = observed == null || observed.isEmpty() ? "unknown" : observed.toString();
+        } catch (RuntimeException | LinkageError unavailable) {
+            mask = "unknown:" + unavailable.getClass().getSimpleName();
+        }
+        String tid;
+        try {
+            int nativeId = AFFINITY_IMPL.getThreadId();
+            tid = nativeId > 0 ? Integer.toString(nativeId) : "unknown";
+        } catch (RuntimeException | LinkageError unavailable) {
+            tid = "unknown";
+        }
+        return "thread=" + Thread.currentThread().getName() + "; tid=" + tid + "; backend="
+                + AFFINITY_IMPL.getClass().getSimpleName() + "; allowed_mask=" + mask;
+    }
+
     public static IAffinity getAffinityImpl() {
         return AFFINITY_IMPL;
     }
@@ -231,6 +251,21 @@ public enum Affinity {
 
     public static AffinityLock acquireCore(boolean bind) {
         return AffinityLock.acquireCore(bind);
+    }
+
+    /**
+     * Clears a single-CPU affinity inherited by a newly started thread. Call this
+     * before choosing a binding for the child. The child resumes on the library's
+     * base mask, excluding live CPU reservations known to this inventory.
+     * A caller with its own reservation keeps its binding. An unavailable backend,
+     * a multi-CPU mask or an empty eligible mask leaves the calling thread alone.
+     * This operation neither acquires nor releases any CPU reservation.
+     *
+     * @return true if a different native mask was requested
+     */
+    public static boolean clearInheritedAffinity() {
+        BitSet current = getAffinity();
+        return current != null && current.cardinality() == 1 && AffinityLock.clearInheritedAffinity(current);
     }
 
     public static void resetToBaseAffinity() {
