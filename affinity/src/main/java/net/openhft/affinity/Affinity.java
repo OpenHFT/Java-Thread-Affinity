@@ -253,6 +253,21 @@ public enum Affinity {
         return AffinityLock.acquireCore(bind);
     }
 
+    /**
+     * Clears a single-CPU affinity inherited by a newly started thread. Call this
+     * before choosing a binding for the child. The child resumes on the library's
+     * base mask, excluding live CPU reservations known to this inventory.
+     * A caller with its own reservation keeps its binding. An unavailable backend,
+     * a multi-CPU mask or an empty eligible mask leaves the calling thread alone.
+     * This operation neither acquires nor releases any CPU reservation.
+     *
+     * @return true if a different native mask was requested
+     */
+    public static boolean clearInheritedAffinity() {
+        BitSet current = getAffinity();
+        return current != null && current.cardinality() == 1 && AffinityLock.clearInheritedAffinity(current);
+    }
+
     public static void resetToBaseAffinity() {
         Affinity.setAffinity(AffinityLock.BASE_AFFINITY);
     }
