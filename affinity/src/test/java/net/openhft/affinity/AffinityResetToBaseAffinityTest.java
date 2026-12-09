@@ -7,8 +7,11 @@ import net.openhft.affinity.impl.VanillaCpuLayout;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
+import java.util.BitSet;
+import java.util.concurrent.FutureTask;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class AffinityResetToBaseAffinityTest extends BaseAffinityTest {
 
@@ -31,6 +34,59 @@ class AffinityResetToBaseAffinityTest extends BaseAffinityTest {
             assertEquals(AffinityLock.BASE_AFFINITY, Affinity.getAffinity());
         } finally {
             lock.release();
+        }
+    }
+
+    @Test
+    void childCanClearInheritedMaskWhileOwnerKeepsItsCpu() throws Exception {
+        BitSet base = AffinityLock.BASE_AFFINITY;
+        assumeTrue(LockCheck.IS_LINUX && base.cardinality() >= 2);
+        int cpu = base.nextSetBit(1);
+        try (AffinityLock owner = AffinityLock.acquireLock(new int[]{cpu})) {
+            assumeTrue(owner.isBound());
+            BitSet pinned = Affinity.getAffinity();
+            assertFalse(Affinity.clearInheritedAffinity());
+            FutureTask<BitSet> result = new FutureTask<>(() -> {
+                assertEquals(pinned, Affinity.getAffinity());
+                assertTrue(Affinity.clearInheritedAffinity());
+                assertFalse(Affinity.clearInheritedAffinity());
+                return Affinity.getAffinity();
+            });
+            Thread child = new Thread(result);
+            child.start();
+            child.join();
+            BitSet eligible = (BitSet) base.clone();
+            eligible.clear(cpu);
+            assertEquals(eligible, result.get());
+            assertEquals(pinned, Affinity.getAffinity());
+            assertFalse(LockCheck.isCpuFree(cpu));
+        }
+    }
+
+    @Test
+    void workerReleasesBothFilesAfterTakingOverAWholeCore() throws Exception {
+        assumeTrue(LockCheck.IS_LINUX);
+        try (AffinityLock reservation = AffinityLock.acquireCore(false)) {
+            int cpu = reservation.cpuId();
+            int sibling = reservation.cpuId2();
+            assumeTrue(cpu >= 0 && sibling > 0 && !LockCheck.isCpuFree(sibling));
+            FutureTask<Void> result = new FutureTask<>(() -> {
+                reservation.bind();
+                try {
+                    assertFalse(Affinity.clearInheritedAffinity());
+                    assertFalse(LockCheck.isCpuFree(cpu));
+                    assertFalse(LockCheck.isCpuFree(sibling));
+                } finally {
+                    reservation.release();
+                }
+                return null;
+            });
+            Thread worker = new Thread(result);
+            worker.start();
+            worker.join();
+            result.get();
+            assertTrue(LockCheck.isCpuFree(cpu));
+            assertTrue(LockCheck.isCpuFree(sibling));
         }
     }
 }

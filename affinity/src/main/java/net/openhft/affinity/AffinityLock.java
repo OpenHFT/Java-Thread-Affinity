@@ -417,6 +417,14 @@ public class AffinityLock implements Closeable {
 
     final boolean reservable() { return reservable; }
 
+    static boolean clearInheritedAffinity(BitSet current) {
+        return LOCK_INVENTORY.clearInheritedAffinity(current);
+    }
+
+    int reservedSibling() {
+        return reservedSibling;
+    }
+
     final boolean canReserve(boolean specified) {
 
         if (!specified && !reservable)

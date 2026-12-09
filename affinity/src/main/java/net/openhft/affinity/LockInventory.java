@@ -384,6 +384,24 @@ class LockInventory {
         logicalCoreLocks[sibling].assignedThread = Thread.currentThread();
     }
 
+    synchronized boolean clearInheritedAffinity(BitSet current) {
+        BitSet eligible = (BitSet) AffinityLock.BASE_AFFINITY.clone();
+        for (AffinityLock lock : logicalCoreLocks) {
+            Thread owner = lock.assignedThread;
+            if (owner == Thread.currentThread())
+                return false;
+            if (owner != null && owner.isAlive()) {
+                eligible.clear(lock.cpuId());
+                if (lock.reservedSibling() > 0)
+                    eligible.clear(lock.reservedSibling());
+            }
+        }
+        if (eligible.isEmpty() || eligible.equals(current))
+            return false;
+        Affinity.setAffinity(eligible);
+        return true;
+    }
+
     synchronized Optional<ReservationOwner> currentThreadReservation() {
         ReservationOwner owned = null;
         for (AffinityLock lock : logicalCoreLocks) {
