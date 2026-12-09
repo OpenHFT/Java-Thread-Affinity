@@ -21,6 +21,8 @@ The type marker uses ASCII rather than emoji to stay within the repository chara
 
 == Upgrade highlights
 
+* The optional Linux CPU capability report can show the PID, native thread and age of a verified Affinity reservation.
+
 * The latest tagged release in this window is `Java-Thread-Affinity-2026.2`.
 It is primarily a Maven/BOM alignment release over `2026.1`.
 * There are unreleased branch updates after `Java-Thread-Affinity-2026.2`.
