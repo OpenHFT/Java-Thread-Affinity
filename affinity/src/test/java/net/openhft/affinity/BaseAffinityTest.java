@@ -21,6 +21,8 @@ public class BaseAffinityTest {
 
     @BeforeEach
     void setTmpDirectory() {
+        // Load the process-wide JNA library outside the per-test lock directory.
+        Affinity.getAffinity();
         originalTmpDir = System.getProperty("java.io.tmpdir");
         System.setProperty("java.io.tmpdir", folder.getAbsolutePath());
     }
