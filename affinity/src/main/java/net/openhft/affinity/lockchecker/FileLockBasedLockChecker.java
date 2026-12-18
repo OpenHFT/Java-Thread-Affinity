@@ -3,27 +3,24 @@
  */
 package net.openhft.affinity.lockchecker;
 
+import net.openhft.affinity.ReservationOwner;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.NoSuchFileException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.OpenOption;
-import java.nio.file.attribute.FileAttribute;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.text.SimpleDateFormat;
-import java.util.Arrays;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Date;
-import java.util.HashSet;
-import java.util.Set;
 
 import static java.nio.file.StandardOpenOption.*;
 import static net.openhft.affinity.impl.VanillaCpuLayout.MAX_CPUS_SUPPORTED;
@@ -32,11 +29,9 @@ public class FileLockBasedLockChecker implements LockChecker {
 
     private static final int MAX_LOCK_RETRIES = 5;
     private static final ThreadLocal<SimpleDateFormat> dfTL = ThreadLocal.withInitial(() -> new SimpleDateFormat("yyyy.MM" + ".dd 'at' HH:mm:ss z"));
-    private static final FileAttribute<Set<PosixFilePermission>> LOCK_FILE_ATTRIBUTES = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-rw-rw-"));
-    private static final Set<OpenOption> LOCK_FILE_OPEN_OPTIONS = new HashSet<>(Arrays.asList(READ, WRITE, CREATE, SYNC));
     private static final Logger LOGGER = LoggerFactory.getLogger(FileLockBasedLockChecker.class);
     private static final FileLockBasedLockChecker instance = new FileLockBasedLockChecker();
-    private final LockReference[] locks = new LockReference[MAX_CPUS_SUPPORTED];
+    private final OwnerRecord[] locks = new OwnerRecord[MAX_CPUS_SUPPORTED];
 
     protected FileLockBasedLockChecker() {
         //nothing
@@ -89,26 +84,27 @@ public class FileLockBasedLockChecker implements LockChecker {
     public synchronized boolean obtainLock(int id, int id2, String metaInfo) throws IOException {
         int attempt = 0;
         while (attempt < MAX_LOCK_RETRIES) {
+            OwnerRecord first = null;
+            boolean acquired = false;
             try {
-                LockReference lockReference = tryAcquireLockOnFile(id, metaInfo);
-                if (lockReference != null) {
-                    if (id2 <= 0) {
-                        // no second lock to acquire, return success
-                        locks[id] = lockReference;
-                        return true;
-                    }
-                    LockReference lockReference2 = tryAcquireLockOnFile(id2, metaInfo);
-                    if (lockReference2 != null) {
-                        locks[id] = lockReference;
-                        locks[id2] = lockReference2;
-                        return true;
-                    } else {
-                        releaseLock(id);
-                    }
+                first = tryAcquireLockOnFile(id, metaInfo, null);
+                if (first == null)
+                    return false;
+                if (id2 > 0) {
+                    OwnerRecord second = tryAcquireLockOnFile(id2, metaInfo, first.owner);
+                    if (second == null)
+                        return false;
+                    locks[id2] = second;
                 }
-                return false;
+                locks[id] = first;
+                acquired = true;
+                return true;
             } catch (ConcurrentLockFileDeletionException e) {
                 attempt++;
+            } finally {
+                // Ownership transfers only when the complete pair was acquired.
+                if (!acquired && first != null)
+                    closeQuietly(first.lock, first.channel);
             }
         }
         LOGGER.warn("Exceeded maximum retries for locking CPU {}, {}, failing acquire", id, id2);
@@ -126,44 +122,73 @@ public class FileLockBasedLockChecker implements LockChecker {
      * @throws IOException                         If an IOException occurs creating or writing to the file
      * @throws ConcurrentLockFileDeletionException If another process deleted the file between us opening it and locking it
      */
-    private LockReference tryAcquireLockOnFile(int id, String metaInfo) throws IOException, ConcurrentLockFileDeletionException {
-        final File lockFile = toFile(id);
-        final FileChannel fileChannel = FileChannel.open(lockFile.toPath(), LOCK_FILE_OPEN_OPTIONS, LOCK_FILE_ATTRIBUTES); // NOSONAR
+    private OwnerRecord tryAcquireLockOnFile(int id, String metaInfo, ReservationOwner owner) throws IOException, ConcurrentLockFileDeletionException {
+        File lockFile = toFile(id);
+        RandomAccessFile file = new RandomAccessFile(lockFile, "rws");
+        boolean acquired = false;
         try {
-            final FileLock fileLock = fileChannel.tryLock(0, Long.MAX_VALUE, false);
-            if (fileLock == null) {
-                // someone else has a lock (exclusive or shared), fail to acquire
-                closeQuietly(fileChannel);
+            FileLock lock = file.getChannel().tryLock();
+            if (lock == null)
                 return null;
-            } else {
-                if (!lockFile.exists()) {
-                    // someone deleted the file between us opening it and acquiring the lock, signal to retry
-                    closeQuietly(fileLock, fileChannel);
-                    throw new ConcurrentLockFileDeletionException();
-                } else {
-                    // we have the lock, the file exists. That's success.
-                    writeMetaInfoToFile(fileChannel, metaInfo);
-                    return new LockReference(fileChannel, fileLock);
-                }
-            }
+            if (!lockFile.exists())
+                throw new ConcurrentLockFileDeletionException();
+            OwnerRecord record = new OwnerRecord(file, lock);
+            record.writeOwner(metaInfo, owner == null ? ReservationOwner.acquired(id) : owner);
+            acquired = true;
+            return record;
         } catch (OverlappingFileLockException e) {
-            // someone else (in the same JVM) has a lock, fail to acquire
-            /*
-             * This shouldn't happen under normal circumstances, we have the singleton
-             * {@link #locks} array to prevent overlapping locks from the same JVM, but
-             * it can occur when there are multiple classloaders in the JVM
-             */
-            closeQuietly(fileChannel);
             return null;
+        } finally {
+            if (!acquired)
+                closeQuietly(file);
         }
     }
 
-    private void writeMetaInfoToFile(FileChannel fc, String metaInfo) throws IOException {
-        byte[] content = String.format("%s%n%s", metaInfo, dfTL.get().format(new Date())).getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buffer = ByteBuffer.wrap(content);
-        while (buffer.hasRemaining()) {
-            //noinspection ResultOfMethodCallIgnored
-            fc.write(buffer);
+    @Override
+    public synchronized void updateOwner(int id, int id2, String metaInfo) throws IOException {
+        if (locks[id] == null)
+            return;
+        ReservationOwner owner = locks[id].owner.handoff();
+        locks[id].writeOwner(metaInfo, owner);
+        if (id2 > 0 && locks[id2] != null)
+            locks[id2].writeOwner(metaInfo, owner);
+    }
+
+    @Override
+    public synchronized ReservationOwner owner(int id) {
+        return locks[id] == null ? null : locks[id].owner;
+    }
+
+    private static final class OwnerRecord extends LockReference {
+        private final RandomAccessFile file;
+        private ReservationOwner owner;
+
+        OwnerRecord(RandomAccessFile file, FileLock lock) {
+            super(file.getChannel(), lock);
+            this.file = file;
+        }
+
+        void writeOwner(String metaInfo, ReservationOwner next) throws IOException {
+            this.owner = next;
+            String tid = next.nativeThreadId() > 0 ? Long.toString(next.nativeThreadId()) : "unknown";
+            byte[] content = (metaInfo + "\n" + dfTL.get().format(Date.from(next.acquiredAt())) +
+                    "\ntid=" + tid + "\nacquiredAt=" + next.acquiredAt() + "\nownerSince=" + next.ownerSince() +
+                    "\npidNamespace=" + PidNamespace.VALUE + "\n").getBytes(StandardCharsets.UTF_8);
+            // Use the same descriptor. Interruptible channel I/O here could close the held lock.
+            file.seek(0);
+            file.write(content);
+            file.setLength(content.length);
+        }
+    }
+
+    private static final class PidNamespace {
+        static final String VALUE = read();
+        static String read() {
+            try {
+                return Files.readSymbolicLink(Paths.get("/proc/self/ns/pid")).toString();
+            } catch (IOException | RuntimeException unavailable) {
+                return "unknown";
+            }
         }
     }
 
@@ -194,12 +219,13 @@ public class FileLockBasedLockChecker implements LockChecker {
     }
 
     @Override
-    public String getMetaInfo(int id) throws IOException {
+    public synchronized String getMetaInfo(int id) throws IOException {
         final File file = toFile(id);
 
-        LockReference lr = locks[id];
+        OwnerRecord lr = locks[id];
         if (lr != null) {
-            return readMetaInfoFromLockFileChannel(file, lr.channel);
+            lr.file.seek(0);
+            return lr.file.readLine();
         } else {
             try (FileChannel fc = FileChannel.open(file.toPath(), READ)) {
                 return readMetaInfoFromLockFileChannel(file, fc);
@@ -217,7 +243,8 @@ public class FileLockBasedLockChecker implements LockChecker {
             LOGGER.warn("Empty lock file {}", lockFile.getAbsolutePath());
             return null;
         }
-        return content.substring(0, content.indexOf("\n"));
+        int newline = content.indexOf('\n');
+        return newline < 0 ? null : content.substring(0, newline);
     }
 
     @NotNull

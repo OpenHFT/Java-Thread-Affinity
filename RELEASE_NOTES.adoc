@@ -15,7 +15,13 @@ The type marker uses ASCII rather than emoji to stay within the repository chara
 * `[F] Functional` - API, runtime behaviour, operating-system support, diagnostics, or lock semantics changed.
 * `[N] Non-functional` - release alignment, dependency alignment, build, documentation, test, or metadata changes only.
 
+== Unreleased changes
+
+* CORE-96: Affinity reports native CPU reservation owners, acquisition dates and ownership transfers.
+
 == Upgrade highlights
+
+* The optional Linux CPU capability report can show the PID, native thread and age of a verified Affinity reservation.
 
 * The latest tagged release in this window is `Java-Thread-Affinity-2026.2`.
 It is primarily a Maven/BOM alignment release over `2026.1`.

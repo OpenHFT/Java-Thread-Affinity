@@ -1,0 +1,50 @@
+= Read-only CPU capability CLI
+
+Run with the affinity module and its normal runtime dependencies on the classpath:
+
+[source,shell]
+----
+java -cp "$AFFINITY_CLASSPATH" net.openhft.affinity.CpuCapabilitiesCli --allowed 0-21
+----
+
+`--allowed IDS` is required: provide the intended eligibility envelope explicitly.
+It is not inferred from availableProcessors or a previously narrowed thread mask.
+The CLI intersects this list with online CPUs. It never reserves, pins or changes
+masks. `--sysfs-root PATH` reads recorded fixtures through the same Linux capability reader.
+No original process/cgroup eligibility claim is made for the supplied list.
+
+Output is deterministic TSV: CPU ID, class, confidence, class source, optional
+maximum kHz and frequency source. Backslash, tab, CR and LF are escaped in sources
+and diagnostics. Missing frequency is `unknown`, not zero. Frequency is not a
+ranking or recommendation. Diagnostics are on stderr, data/status on stdout.
+
+Exit 0: observed known core classes (or --help). Exit 2: invalid arguments.
+Exit 3: incomplete observation (no eligible CPUs, UNKNOWN class or diagnostics).
+Optional absent maximum frequency alone does not make known classes incomplete.
+No exit code certifies placement or performance. SMT grouping and policy recommendations are outside this CLI. The Linux capability reader
+supplies observations, including optional maximum frequency; allocation policy
+remains separate from this read-only interface.
+
+== Inspecting reservations on Linux
+
+Run the command in a separate observer JVM sharing the writer's lock directory
+and PID namespace. Add `--show-locks` to append ownership columns. The directory
+defaults to the observer's `java.io.tmpdir`. Override it when the writer uses a different path.
+
+[source,shell]
+----
+java -cp "$AFFINITY_CLASSPATH" net.openhft.affinity.CpuCapabilitiesCli --allowed 4-6 --show-locks --lock-dir /tmp
+----
+
+`held` means the file's PID matches a whole-file kernel write lock on that device
+and inode. The native TID and UTC instants come from the writer's record. Compare
+`reservation_age_ms` with `owner_tenure_ms` after a thread handoff. Both use one
+wall-clock observation. A future timestamp yields an unknown age. Legacy files
+can supply PID and acquisition time to whole seconds.
+
+`no-record` means the path was absent. A surviving record from an exited writer
+in this namespace with no corresponding lock is `stale`. Restricted visibility,
+a foreign namespace, an unreadable or changing file, or conflicting ownership
+produces `unknown`. These are snapshots of Affinity reservations. Other software
+can still schedule threads on the CPU. Inspection leaves files and reservations
+in place and keeps the topology exit status.

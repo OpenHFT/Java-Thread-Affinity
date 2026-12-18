@@ -10,6 +10,7 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Optional;
 import java.io.Closeable;
 import java.io.File;
 import java.util.Arrays;
@@ -72,6 +73,7 @@ public class AffinityLock implements Closeable {
     boolean bound = false;
     @Nullable
     Thread assignedThread;
+    private int reservedSibling;
     Throwable boundHere;
     private boolean resetAffinity = true;
 
@@ -139,7 +141,7 @@ public class AffinityLock implements Closeable {
     static class Warnings {
         static void warmNoReservedCPUs() {
             if (RESERVED_AFFINITY.isEmpty() && PROCESSORS > 1) {
-                LoggerFactory.getLogger(AffinityLock.class).info("No isolated CPUs found, so assuming CPUs 1 to {} available.", (PROCESSORS - 1));
+                LoggerFactory.getLogger(AffinityLock.class).debug("No isolated CPUs found, so assuming CPUs 1 to {} available.", (PROCESSORS - 1));
             }
         }
     }
@@ -206,7 +208,8 @@ public class AffinityLock implements Closeable {
             }
         }
 
-        LOGGER.warn("Failed to lock any CPU in explicit list {}", Arrays.toString(cpus));
+        LOGGER.warn("Failed to lock any CPU in explicit list {} for thread {}; returning an unallocated lock, "
+                + "so this thread is not pinned and the OS chooses its CPU", Arrays.toString(cpus), Thread.currentThread());
         return LOCK_INVENTORY.noLock();
     }
 
@@ -359,7 +362,10 @@ public class AffinityLock implements Closeable {
      * @param wholeCore whether to reserve all the thread in the same core.
      */
     final void assignCurrentThread(boolean bind, boolean wholeCore) {
+        reservedSibling = wholeCore ? cpuId2 : 0;
         assignedThread = Thread.currentThread();
+        if (wholeCore && !bind)
+            lockInventory.assignWholeCore(cpuId);
         if (bind)
             bind(wholeCore);
     }
@@ -377,6 +383,13 @@ public class AffinityLock implements Closeable {
      * @param wholeCore if true, also reserve the whole core.
      */
     public void bind(boolean wholeCore) {
+        synchronized (lockInventory) {
+            bindToCurrentThread(wholeCore);
+        }
+    }
+
+    private void bindToCurrentThread(boolean wholeCore) {
+        Thread previousOwner = assignedThread;
         if (bound && assignedThread != null && assignedThread.isAlive())
             throw new IllegalStateException("cpu " + cpuId + " already bound to " + assignedThread);
 
@@ -394,7 +407,22 @@ public class AffinityLock implements Closeable {
             BitSet affinity = new BitSet();
             affinity.set(cpuId, true);
             Affinity.setAffinity(affinity);
+            if (previousOwner != null && previousOwner != Thread.currentThread()) {
+                if (reservedSibling > 0)
+                    lockInventory.transferSibling(reservedSibling);
+                LockCheck.ownerChanged(cpuId, reservedSibling);
+            }
         }
+    }
+
+    final boolean reservable() { return reservable; }
+
+    static boolean clearInheritedAffinity(BitSet current) {
+        return LOCK_INVENTORY.clearInheritedAffinity(current);
+    }
+
+    int reservedSibling() {
+        return reservedSibling;
     }
 
     final boolean canReserve(boolean specified) {
@@ -456,7 +484,35 @@ public class AffinityLock implements Closeable {
     }
 
     /**
-     * @return unique id for this CPI or -1 if not allocated.
+     * Immutable observation of this reservation. Empty when there is no active
+     * owner record, including on backends without Linux lock records.
+     */
+    public Optional<ReservationOwner> reservationOwner() {
+        synchronized (lockInventory) {
+            return Optional.ofNullable(assignedThread == null ? null : LockCheck.owner(cpuId));
+        }
+    }
+
+    /** The unique reservation held by the caller, including a reserved whole core. */
+    public static Optional<ReservationOwner> currentThreadReservation() {
+        return LOCK_INVENTORY.currentThreadReservation();
+    }
+
+    /**
+     * Verify this reservation against the calling thread's actual affinity mask.
+     * A reservation made with bind=false is reported as reserved_not_bound.
+     * The check does not release the lock; use try-with-resources for ownership.
+     *
+     * @return the binding status, the reason for it, and the observed affinity mask if available
+     */
+    public BindingCheck checkBound() {
+        synchronized (lockInventory) {
+            return BindingCheck.inspect(this, Affinity.getAffinityImpl());
+        }
+    }
+
+    /**
+     * @return the reserved CPU id, or -1 if no CPU was allocated
      */
     public int cpuId() {
         return cpuId;
