@@ -16,7 +16,7 @@
     </parent>
 
     <artifactId>Java-Thread-Affinity</artifactId>
-    <version>2026.3-SNAPSHOT</version>
+    <version>2026.4-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>OpenHFT/Java-Thread-Affinity Parent</name>
