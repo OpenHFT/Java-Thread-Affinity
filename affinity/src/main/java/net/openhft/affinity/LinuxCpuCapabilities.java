@@ -6,6 +6,7 @@ package net.openhft.affinity;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -41,12 +42,16 @@ public final class LinuxCpuCapabilities {
         Objects.requireNonNull(sysfsRoot, "sysfsRoot");
         BitSet eligible = (BitSet) Objects.requireNonNull(allowedCpus, "allowedCpus").clone();
         List<String> diagnostics = new ArrayList<>();
-        BitSet online = readList(sysfsRoot.resolve(ONLINE), diagnostics);
+        ReadOutcome onlineOutcome = readList(sysfsRoot.resolve(ONLINE), diagnostics);
+        BitSet online = onlineOutcome.cpus;
         Map<Integer, CpuCapability> cpus = new TreeMap<>();
-        if (online == null) return new CpuCapabilitySnapshot(cpus, diagnostics);
+        if (online == null) return new CpuCapabilitySnapshot(cpus, diagnostics, false);
         eligible.and(online);
-        BitSet core = readList(sysfsRoot.resolve(CORE), diagnostics);
-        BitSet atom = readList(sysfsRoot.resolve(ATOM), diagnostics);
+        ReadOutcome coreOutcome = readList(sysfsRoot.resolve(CORE), diagnostics);
+        ReadOutcome atomOutcome = readList(sysfsRoot.resolve(ATOM), diagnostics);
+        BitSet core = coreOutcome.cpus;
+        BitSet atom = atomOutcome.cpus;
+        int diagCountAfterPmu = diagnostics.size();
         for (int cpu = eligible.nextSetBit(0); cpu >= 0; cpu = eligible.nextSetBit(cpu + 1)) {
             CpuCapability.CoreType type = CpuCapability.CoreType.UNKNOWN;
             String source = "unknown: incomplete PMU lists";
@@ -64,15 +69,30 @@ public final class LinuxCpuCapabilities {
             cpus.put(cpu, new CpuCapability(cpu, type, source,
                     CpuFrequency.readMaximum(frequencyPath, diagnostics), frequencyPath.toString()));
         }
-        return new CpuCapabilitySnapshot(cpus, diagnostics);
+        boolean bothPmuListsAbsent = coreOutcome.strictlyAbsent && atomOutcome.strictlyAbsent
+                && diagCountAfterPmu == 2 && diagnostics.size() == 2;
+        return new CpuCapabilitySnapshot(cpus, diagnostics, bothPmuListsAbsent);
     }
 
-    private static BitSet readList(Path path, List<String> diagnostics) {
+    private static ReadOutcome readList(Path path, List<String> diagnostics) {
         try {
-            return CpuIdList.parse(new String(Files.readAllBytes(path), StandardCharsets.US_ASCII));
+            return new ReadOutcome(CpuIdList.parse(new String(Files.readAllBytes(path), StandardCharsets.US_ASCII)), false);
+        } catch (NoSuchFileException e) {
+            diagnostics.add(path + ": unavailable or invalid CPU list (" + e.getClass().getSimpleName() + ")");
+            return new ReadOutcome(null, true);
         } catch (IOException | SecurityException | IllegalArgumentException e) {
             diagnostics.add(path + ": unavailable or invalid CPU list (" + e.getClass().getSimpleName() + ")");
-            return null;
+            return new ReadOutcome(null, false);
+        }
+    }
+
+    private static final class ReadOutcome {
+        final BitSet cpus;
+        final boolean strictlyAbsent;
+
+        ReadOutcome(BitSet cpus, boolean strictlyAbsent) {
+            this.cpus = cpus;
+            this.strictlyAbsent = strictlyAbsent;
         }
     }
 }

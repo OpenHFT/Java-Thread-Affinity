@@ -21,6 +21,15 @@ ranking or recommendation. Diagnostics are on stderr, data/status on stdout.
 Exit 0: observed known core classes (or --help). Exit 2: invalid arguments.
 Exit 3: incomplete observation (no eligible CPUs, UNKNOWN class or diagnostics).
 Optional absent maximum frequency alone does not make known classes incomplete.
+
+A host without separate performance and efficiency cores has neither the
+`cpu_core` nor the `cpu_atom` PMU list, so by default the result is incomplete.
+Add `--allow-homogeneous` to accept that case: the CLI then prints
+a `homogeneous` status and exits 0. Each class stays UNKNOWN and the diagnostics
+are still printed. The option applies only when both lists are absent and nothing
+else went wrong. One missing list, a malformed or conflicting list, a CPU in
+neither list, a malformed frequency or no eligible CPU still exits 3.
+
 No exit code certifies placement or performance. SMT grouping and policy recommendations are outside this CLI. The Linux capability reader
 supplies observations, including optional maximum frequency; allocation policy
 remains separate from this read-only interface.

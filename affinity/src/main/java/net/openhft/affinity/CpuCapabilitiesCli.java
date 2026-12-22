@@ -12,7 +12,7 @@ import java.util.Set;
 
 /** Read-only tab-separated observations. Requires an explicit caller-supplied CPU envelope. */
 public final class CpuCapabilitiesCli {
-    private static final String USAGE = "--allowed IDS [--sysfs-root PATH] [--show-locks [--lock-dir PATH]]";
+    private static final String USAGE = "--allowed IDS [--sysfs-root PATH] [--allow-homogeneous] [--show-locks [--lock-dir PATH]]";
 
     private CpuCapabilitiesCli() { }
     public static void main(String[] args) { System.exit(run(args, System.out, System.err)); }
@@ -31,7 +31,7 @@ public final class CpuCapabilitiesCli {
                 String option = args[i];
                 if (!options.add(option))
                     throw new IllegalArgumentException("repeated option " + option);
-                if ("--show-locks".equals(option))
+                if ("--show-locks".equals(option) || "--allow-homogeneous".equals(option))
                     continue;
                 if (i + 1 >= args.length || args[i + 1].startsWith("--"))
                     throw new IllegalArgumentException("expected " + USAGE);
@@ -45,6 +45,7 @@ public final class CpuCapabilitiesCli {
             }
             if (allowed == null || allowed.isEmpty())
                 throw new IllegalArgumentException("supply a non-empty --allowed envelope");
+            boolean allowHomogeneous = options.contains("--allow-homogeneous");
             boolean showLocks = options.contains("--show-locks");
             if (lockDir != null && !showLocks)
                 throw new IllegalArgumentException("--lock-dir requires --show-locks");
@@ -63,15 +64,19 @@ public final class CpuCapabilitiesCli {
                         + (showLocks ? locks.columns(cpu.cpuId()) : ""));
             }
             for (String diagnostic : snapshot.diagnostics()) err.println("diagnostic\t" + escape(diagnostic));
-            boolean incomplete = snapshot.cpus().isEmpty() || !snapshot.diagnostics().isEmpty()
-                    || snapshot.cpus().values().stream().anyMatch(c -> c.coreType() == CpuCapability.CoreType.UNKNOWN);
-            out.println("status\t" + (incomplete ? "incomplete" : "observed"));
+            boolean homogeneousFallback = allowHomogeneous && !snapshot.cpus().isEmpty() && snapshot.bothPmuListsAbsent();
+            boolean incomplete = snapshot.cpus().isEmpty()
+                    || (!homogeneousFallback && (!snapshot.diagnostics().isEmpty()
+                    || snapshot.cpus().values().stream().anyMatch(c -> c.coreType() == CpuCapability.CoreType.UNKNOWN)));
+            String status = incomplete ? "incomplete" : (homogeneousFallback ? "homogeneous" : "observed");
+            out.println("status\t" + status);
             return incomplete ? 3 : 0;
         } catch (IllegalArgumentException invalid) {
             err.println("argument_error\t" + escape(invalid.getMessage()));
             return 2;
         }
     }
+
     static String escape(String value) {
         return value.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n");
     }
