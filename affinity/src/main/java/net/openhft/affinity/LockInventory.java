@@ -66,11 +66,17 @@ class LockInventory {
      * @param wholeCore Whether to bind the whole core
      * @return true if the lock was acquired, false otherwise
      */
-    private static boolean updateLockForCurrentThread(final boolean bind, final AffinityLock al, final boolean wholeCore) throws ClosedByInterruptException {
+    private boolean updateLockForCurrentThread(final boolean bind, final AffinityLock al, final boolean wholeCore) throws ClosedByInterruptException {
         try {
             if (LockCheck.updateCpu(al.cpuId(), wholeCore ? al.cpuId2() : 0)) {
-                al.assignCurrentThread(bind, wholeCore);
-                return true;
+                try {
+                    al.assignCurrentThread(bind, wholeCore);
+                    return true;
+                } catch (IllegalStateException e) {
+                    // A cpuset can refuse a CPU that the machine has. Leave it for processes that can use it.
+                    LOGGER.info("Unable to bind thread {} to CPU {}: {}", Thread.currentThread(), al.cpuId(), e.getMessage());
+                    releaseRefused(al, wholeCore);
+                }
             }
         } catch (ClosedByInterruptException e) {
             throw e;
@@ -79,6 +85,17 @@ class LockInventory {
             LOGGER.info("Error occurred acquiring lock, trying another {}", String.valueOf(e));
         }
         return false;
+    }
+
+    private void releaseRefused(final AffinityLock al, final boolean wholeCore) {
+        final Thread t = Thread.currentThread();
+        if (!wholeCore) {
+            releaseAffinityLock(t, al, "Releasing cpu {} from {} as it could not be bound");
+            return;
+        }
+        for (AffinityLock sibling : physicalCoreLocks.get(toPhysicalCore(al.cpuId())))
+            if (sibling.assignedThread == t)
+                releaseAffinityLock(t, sibling, "Releasing cpu {} from {} as it could not be bound");
     }
 
     public final synchronized CpuLayout getCpuLayout() {
