@@ -63,4 +63,78 @@ class CpuCapabilitiesCliTest {
         assertTrue(run(3, "--allowed", "8", "--sysfs-root", root.toString()).contains("status\tincomplete"));
         assertTrue(run(0, "--help").contains("Usage:"));
     }
+
+    @Test void allowHomogeneousSucceedsOnlyWhenBothPmuSourcesAreGenuinelyAbsent(@TempDir Path homRoot) throws Exception {
+        Files.createDirectories(homRoot.resolve("devices/system/cpu/cpu0/cpufreq"));
+        Files.write(homRoot.resolve("devices/system/cpu/online"), "0-3\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(homRoot.resolve("devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), "5980000\n".getBytes(StandardCharsets.UTF_8));
+
+        // Default remains strict incomplete (exit 3) when PMU files are absent
+        String strictOut = run(3, "--allowed", "0-1", "--sysfs-root", homRoot.toString());
+        assertTrue(strictOut.contains("status\tincomplete"));
+
+        // Explicit --allow-homogeneous exits 0 with status=homogeneous when both PMU files do not exist
+        String homOut = run(0, "--allowed", "0-1", "--sysfs-root", homRoot.toString(), "--allow-homogeneous");
+        assertTrue(homOut.contains("status\thomogeneous"));
+    }
+
+    @Test void allowHomogeneousRejectsSingleMissingMalformedConflictingUncoveredAndBadFreq(@TempDir Path cases) throws Exception {
+        // 1. Single-missing PMU (cpu_core present, cpu_atom absent) -> MUST be incomplete (exit 3)
+        Path singleMissing = cases.resolve("single-missing");
+        Files.createDirectories(singleMissing.resolve("devices/system/cpu"));
+        Files.createDirectories(singleMissing.resolve("bus/event_source/devices/cpu_core"));
+        Files.write(singleMissing.resolve("devices/system/cpu/online"), "0-1\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(singleMissing.resolve("bus/event_source/devices/cpu_core/cpus"), "0\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(run(3, "--allowed", "0-1", "--sysfs-root", singleMissing.toString(), "--allow-homogeneous")
+                .contains("status\tincomplete"));
+
+        // 2. Malformed PMU (cpu_core contains invalid range 3-1) -> MUST be incomplete (exit 3)
+        Path malformed = cases.resolve("malformed");
+        Files.createDirectories(malformed.resolve("devices/system/cpu"));
+        Files.createDirectories(malformed.resolve("bus/event_source/devices/cpu_core"));
+        Files.write(malformed.resolve("devices/system/cpu/online"), "0-3\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(malformed.resolve("bus/event_source/devices/cpu_core/cpus"), "3-1\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(run(3, "--allowed", "0-1", "--sysfs-root", malformed.toString(), "--allow-homogeneous")
+                .contains("status\tincomplete"));
+
+        // 3. Conflicting PMU membership (CPU 0 in both cpu_core and cpu_atom) -> MUST be incomplete (exit 3)
+        Path conflicting = cases.resolve("conflicting");
+        Files.createDirectories(conflicting.resolve("devices/system/cpu"));
+        Files.createDirectories(conflicting.resolve("bus/event_source/devices/cpu_core"));
+        Files.createDirectories(conflicting.resolve("bus/event_source/devices/cpu_atom"));
+        Files.write(conflicting.resolve("devices/system/cpu/online"), "0\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(conflicting.resolve("bus/event_source/devices/cpu_core/cpus"), "0\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(conflicting.resolve("bus/event_source/devices/cpu_atom/cpus"), "0\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(run(3, "--allowed", "0", "--sysfs-root", conflicting.toString(), "--allow-homogeneous")
+                .contains("status\tincomplete"));
+
+        // 4. Uncovered CPU (both PMU files present & valid, zero diagnostics, but CPU 2 in neither list!) -> MUST be incomplete (exit 3)
+        Path uncovered = cases.resolve("uncovered");
+        Files.createDirectories(uncovered.resolve("devices/system/cpu"));
+        Files.createDirectories(uncovered.resolve("bus/event_source/devices/cpu_core"));
+        Files.createDirectories(uncovered.resolve("bus/event_source/devices/cpu_atom"));
+        Files.write(uncovered.resolve("devices/system/cpu/online"), "0-2\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(uncovered.resolve("bus/event_source/devices/cpu_core/cpus"), "0\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(uncovered.resolve("bus/event_source/devices/cpu_atom/cpus"), "1\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(run(3, "--allowed", "0-2", "--sysfs-root", uncovered.toString(), "--allow-homogeneous")
+                .contains("status\tincomplete"));
+
+        // 5. Both PMU files absent, but cpufreq file is malformed ("not-a-number") -> MUST be incomplete (exit 3)
+        Path badFreq = cases.resolve("bad-freq");
+        Files.createDirectories(badFreq.resolve("devices/system/cpu/cpu0/cpufreq"));
+        Files.write(badFreq.resolve("devices/system/cpu/online"), "0\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(badFreq.resolve("devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), "bad\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(run(3, "--allowed", "0", "--sysfs-root", badFreq.toString(), "--allow-homogeneous")
+                .contains("status\tincomplete"));
+    }
+
+    @Test
+    void rejectsDuplicateSysfsRootArgument() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int rc = CpuCapabilitiesCli.run(new String[]{"--allowed", "0", "--sysfs-root", "/tmp", "--sysfs-root", "/sys"},
+                new PrintStream(out), new PrintStream(err));
+        assertEquals(2, rc);
+        assertTrue(err.toString().contains("argument_error"));
+    }
 }
