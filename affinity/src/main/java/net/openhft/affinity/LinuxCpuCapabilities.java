@@ -99,10 +99,15 @@ public final class LinuxCpuCapabilities {
 
     private static boolean hasMixedCpuCapacity(Path sysfsRoot, BitSet eligible, List<String> diagnostics) {
         Long first = null;
+        boolean seenPresent = false;
+        boolean seenAbsent = false;
         for (int cpu = eligible.nextSetBit(0); cpu >= 0; cpu = eligible.nextSetBit(cpu + 1)) {
             Path capPath = sysfsRoot.resolve("devices/system/cpu/cpu" + cpu + "/cpu_capacity");
-            if (!Files.exists(capPath))
+            if (!Files.exists(capPath)) {
+                seenAbsent = true;
                 continue;
+            }
+            seenPresent = true;
             try {
                 long cap = Long.parseLong(new String(Files.readAllBytes(capPath), StandardCharsets.US_ASCII).trim());
                 if (first == null) {
@@ -115,6 +120,10 @@ public final class LinuxCpuCapabilities {
                 diagnostics.add(capPath + ": unavailable or invalid cpu_capacity (" + e.getClass().getSimpleName() + ")");
                 return true;
             }
+        }
+        if (seenPresent && seenAbsent) {
+            diagnostics.add("cpu_capacity present on only a subset of eligible CPUs");
+            return true;
         }
         return false;
     }
