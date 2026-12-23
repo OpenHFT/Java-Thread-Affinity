@@ -69,8 +69,9 @@ public final class LinuxCpuCapabilities {
             cpus.put(cpu, new CpuCapability(cpu, type, source,
                     CpuFrequency.readMaximum(frequencyPath, diagnostics), frequencyPath.toString()));
         }
+        boolean mixedCpuCapacity = hasMixedCpuCapacity(sysfsRoot, eligible, diagnostics);
         boolean bothPmuListsAbsent = coreOutcome.strictlyAbsent && atomOutcome.strictlyAbsent
-                && diagCountAfterPmu == 2 && diagnostics.size() == 2;
+                && diagCountAfterPmu == 2 && diagnostics.size() == 2 && !mixedCpuCapacity;
         return new CpuCapabilitySnapshot(cpus, diagnostics, bothPmuListsAbsent);
     }
 
@@ -94,5 +95,27 @@ public final class LinuxCpuCapabilities {
             this.cpus = cpus;
             this.strictlyAbsent = strictlyAbsent;
         }
+    }
+
+    private static boolean hasMixedCpuCapacity(Path sysfsRoot, BitSet eligible, List<String> diagnostics) {
+        Long first = null;
+        for (int cpu = eligible.nextSetBit(0); cpu >= 0; cpu = eligible.nextSetBit(cpu + 1)) {
+            Path capPath = sysfsRoot.resolve("devices/system/cpu/cpu" + cpu + "/cpu_capacity");
+            if (!Files.exists(capPath))
+                continue;
+            try {
+                long cap = Long.parseLong(new String(Files.readAllBytes(capPath), StandardCharsets.US_ASCII).trim());
+                if (first == null) {
+                    first = cap;
+                } else if (cap != first) {
+                    diagnostics.add(capPath + ": differing cpu_capacity values (" + first + " vs " + cap + ")");
+                    return true;
+                }
+            } catch (IOException | SecurityException | NumberFormatException e) {
+                diagnostics.add(capPath + ": unavailable or invalid cpu_capacity (" + e.getClass().getSimpleName() + ")");
+                return true;
+            }
+        }
+        return false;
     }
 }
