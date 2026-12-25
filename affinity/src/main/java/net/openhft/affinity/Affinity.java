@@ -264,8 +264,7 @@ public enum Affinity {
      * @return true if a different native mask was requested
      */
     public static boolean clearInheritedAffinity() {
-        BitSet current = getAffinity();
-        return current != null && current.cardinality() == 1 && AffinityLock.clearInheritedAffinity(current);
+        return AffinityLock.clearInheritedAffinity();
     }
 
     public static void resetToBaseAffinity() {

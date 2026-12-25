@@ -274,7 +274,10 @@ class LockInventory {
         logicalCoreLocks[sibling].assignedThread = Thread.currentThread();
     }
 
-    synchronized boolean clearInheritedAffinity(BitSet current) {
+    synchronized boolean clearInheritedAffinity() {
+        BitSet current = Affinity.getAffinity();
+        if (current == null || current.cardinality() != 1)
+            return false;
         BitSet eligible = (BitSet) AffinityLock.BASE_AFFINITY.clone();
         for (AffinityLock lock : logicalCoreLocks) {
             Thread owner = lock.assignedThread;

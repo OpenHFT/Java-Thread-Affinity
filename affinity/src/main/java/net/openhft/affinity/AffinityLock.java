@@ -414,8 +414,8 @@ public class AffinityLock implements Closeable {
         }
     }
 
-    static boolean clearInheritedAffinity(BitSet current) {
-        return LOCK_INVENTORY.clearInheritedAffinity(current);
+    static boolean clearInheritedAffinity() {
+        return LOCK_INVENTORY.clearInheritedAffinity();
     }
 
     int reservedSibling() {
