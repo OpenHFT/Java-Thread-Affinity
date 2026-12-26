@@ -33,3 +33,10 @@ OS scheduling/latency and future mask stability are not certified here.
 
 Use the native TID from the thread description to correlate Linux observations with the owner record.
 See link:../README.adoc#_debugging_affinity_state[Linux reservation and handoff timestamps].
+
+== Starting a worker from a bound thread
+
+A worker can call `Affinity.clearInheritedAffinity()` before it chooses its own binding.
+For a singleton inherited mask, this restores eligible CPUs in the JVM base mask and excludes live reservations in this JVM's inventory.
+The call leaves the parent's reservation in place. A worker with its own reservation keeps its binding.
+The return value indicates whether a different native mask was requested.
