@@ -89,4 +89,39 @@ class AffinityResetToBaseAffinityTest extends BaseAffinityTest {
             assertTrue(LockCheck.isCpuFree(sibling));
         }
     }
+
+    @Test
+    void childHoldingOnlyUnboundReservationStillClearsParentInheritedMask() throws Exception {
+        BitSet base = AffinityLock.BASE_AFFINITY;
+        assumeTrue(LockCheck.IS_LINUX && base.cardinality() >= 3);
+        int parentCpu = base.nextSetBit(1);
+        assumeTrue(parentCpu > 0);
+
+        try (AffinityLock parentLock = AffinityLock.acquireLock(new int[]{parentCpu})) {
+            assumeTrue(parentLock.isBound());
+            BitSet parentPinned = Affinity.getAffinity();
+            assertEquals(1, parentPinned.cardinality());
+
+            int[] childReservedCpu = {-1};
+            FutureTask<BitSet> task = new FutureTask<>(() -> {
+                assertEquals(parentPinned, Affinity.getAffinity());
+                try (AffinityLock unboundReservation = AffinityLock.acquireLock(false)) {
+                    assumeTrue(unboundReservation != null && unboundReservation.isAllocated());
+                    assertFalse(unboundReservation.isBound());
+                    childReservedCpu[0] = unboundReservation.cpuId();
+                    assertTrue(Affinity.clearInheritedAffinity(),
+                            "Unbound reservation (bind=false) must not strand child on parent's dedicated CPU");
+                    return Affinity.getAffinity();
+                }
+            });
+            Thread child = new Thread(task, "affinity-unbound-reservation-child");
+            child.start();
+            child.join(5_000);
+
+            BitSet observed = task.get();
+            assertFalse(observed.get(parentCpu), "Child must vacate parent's reserved CPU " + parentCpu);
+            assertFalse(observed.get(childReservedCpu[0]),
+                    "Child must exclude unbound reserved CPU " + childReservedCpu[0]);
+        }
+    }
 }

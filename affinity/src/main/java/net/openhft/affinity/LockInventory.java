@@ -278,10 +278,11 @@ class LockInventory {
         BitSet current = Affinity.getAffinity();
         if (current == null || current.cardinality() != 1)
             return false;
+        Thread currentThread = Thread.currentThread();
         BitSet eligible = (BitSet) AffinityLock.BASE_AFFINITY.clone();
         for (AffinityLock lock : logicalCoreLocks) {
             Thread owner = lock.assignedThread;
-            if (owner == Thread.currentThread())
+            if (lock.isBound() && currentThread.equals(owner))
                 return false;
             if (owner != null && owner.isAlive()) {
                 eligible.clear(lock.cpuId());
