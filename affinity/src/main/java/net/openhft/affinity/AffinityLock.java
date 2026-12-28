@@ -89,9 +89,11 @@ public class AffinityLock implements Closeable {
     /**
      * Set the CPU layout for this machine.  CPUs which are not mentioned will be ignored. <p>
      * Changing the layout will have no impact on thread which have already been assigned. It only
-     * affects subsequent assignments.
+     * affects subsequent assignments. If constructing the replacement fails, the current
+     * layout and its locks remain usable.
      *
      * @param cpuLayout for this application to use for this machine.
+     * @throws IllegalArgumentException if a CPU has a thread ID outside its core's thread range
      */
     public static void cpuLayout(@NotNull CpuLayout cpuLayout) {
         LOCK_INVENTORY.set(cpuLayout);
