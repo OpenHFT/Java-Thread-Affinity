@@ -11,8 +11,10 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -171,43 +173,41 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
     @Test
     void shouldAllocateCoresCorrectlyUnderContention() throws InterruptedException {
         final int numberOfLockers = Math.max(2, Math.min(12, Runtime.getRuntime().availableProcessors())) / 2;
-        List<Process> lockers = new ArrayList<>();
+        List<DrainedProcess> lockers = new ArrayList<>();
         LOGGER.info("Running test with {} locker processes", numberOfLockers);
         for (int i = 0; i < numberOfLockers; i++) {
-            lockers.add(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
+            lockers.add(DrainedProcess.start(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
                     .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
-                    .withProgramArguments("last", "30", "2").start());
+                    .withProgramArguments("last", "30", "2").start()));
         }
         for (int i = 0; i < numberOfLockers; i++) {
-            final Process process = lockers.get(i);
-            waitForProcessToEnd(20, "Locking process", process);
+            waitForProcessToEnd(20, "Locking process", lockers.get(i));
         }
     }
 
     @Test
     void shouldAllocateCoresCorrectlyUnderContentionWithFailures() throws InterruptedException {
         final int numberOfLockers = Math.max(2, Math.min(12, Runtime.getRuntime().availableProcessors())) / 2;
-        List<Process> lockers = new ArrayList<>();
+        List<DrainedProcess> lockers = new ArrayList<>();
         LOGGER.info("Running test with {} locker processes", numberOfLockers);
-        Process lockFileDropper = JavaProcessBuilder.create(LockFileDropper.class).start();
+        DrainedProcess lockFileDropper = DrainedProcess.start(JavaProcessBuilder.create(LockFileDropper.class).start());
         for (int i = 0; i < numberOfLockers; i++) {
-            lockers.add(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
+            lockers.add(DrainedProcess.start(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
                     .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
-                    .withProgramArguments("last", "30", "2").start());
+                    .withProgramArguments("last", "30", "2").start()));
         }
         for (int i = 0; i < numberOfLockers; i++) {
-            final Process process = lockers.get(i);
-            waitForProcessToEnd(20, "Locking process", process);
+            waitForProcessToEnd(20, "Locking process", lockers.get(i));
         }
-        lockFileDropper.destroy();
+        lockFileDropper.process.destroy();
         waitForProcessToEnd(5, "Lock file droppper", lockFileDropper);
     }
 
     @Test
     void shouldBeAbleToAcquireLockLeftByOtherProcess() throws InterruptedException {
-        final Process process = JavaProcessBuilder.create(AffinityLockerThatDoesNotReleaseProcess.class)
+        final DrainedProcess process = DrainedProcess.start(JavaProcessBuilder.create(AffinityLockerThatDoesNotReleaseProcess.class)
                 .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
-                .withProgramArguments("last").start();
+                .withProgramArguments("last").start());
         waitForProcessToEnd(5, "Locking process", process);
         // We should be able to acquire the lock despite the other process not explicitly releasing it
         try (final AffinityLock acquired = AffinityLock.acquireLock("last")) {
@@ -216,17 +216,75 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
     }
 
     private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, Process process) throws InterruptedException {
-        waitForProcessToEnd(timeToWaitSeconds, processDescription, process, true);
+        waitForProcessToEnd(timeToWaitSeconds, processDescription, DrainedProcess.start(process), true);
     }
 
     private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, Process process, boolean checkExitCode) throws InterruptedException {
-        if (!process.waitFor(timeToWaitSeconds, TimeUnit.SECONDS)) {
-            JavaProcessBuilder.printProcessOutput(processDescription, process);
+        waitForProcessToEnd(timeToWaitSeconds, processDescription, DrainedProcess.start(process), checkExitCode);
+    }
+
+    private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, DrainedProcess drained) throws InterruptedException {
+        waitForProcessToEnd(timeToWaitSeconds, processDescription, drained, true);
+    }
+
+    private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, DrainedProcess drained, boolean checkExitCode) throws InterruptedException {
+        if (!drained.process.waitFor(timeToWaitSeconds, TimeUnit.SECONDS)) {
+            drained.logOutput(processDescription);
             fail(processDescription + " didn't end in time");
         }
-        if (checkExitCode && process.exitValue() != 0) {
-            JavaProcessBuilder.printProcessOutput(processDescription, process);
-            fail(processDescription + " failed, see output above (exit value " + process.exitValue() + ")");
+        if (checkExitCode && drained.process.exitValue() != 0) {
+            drained.logOutput(processDescription);
+            fail(processDescription + " failed, see output above (exit value " + drained.process.exitValue() + ")");
+        }
+    }
+
+    private static final class DrainedProcess {
+        final Process process;
+        final ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        final Thread outThread;
+        final Thread errThread;
+
+        private DrainedProcess(Process process) {
+            this.process = process;
+            this.outThread = startDrain(process.getInputStream(), stdout, "mp-affinity-stdout");
+            this.errThread = startDrain(process.getErrorStream(), stderr, "mp-affinity-stderr");
+        }
+
+        static DrainedProcess start(Process process) {
+            return new DrainedProcess(process);
+        }
+
+        private static Thread startDrain(InputStream in, ByteArrayOutputStream out, String name) {
+            Thread t = new Thread(() -> {
+                byte[] buf = new byte[4096];
+                try {
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        synchronized (out) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            }, name);
+            t.setDaemon(true);
+            t.start();
+            return t;
+        }
+
+        void logOutput(String processName) throws InterruptedException {
+            outThread.join(1_000);
+            errThread.join(1_000);
+            String outStr;
+            String errStr;
+            synchronized (stdout) {
+                outStr = new String(stdout.toByteArray(), StandardCharsets.UTF_8);
+            }
+            synchronized (stderr) {
+                errStr = new String(stderr.toByteArray(), StandardCharsets.UTF_8);
+            }
+            LOGGER.info("\n Output for {}\n stdout:\n{} stderr:\n{}", processName, outStr, errStr);
         }
     }
 
