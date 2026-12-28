@@ -42,7 +42,9 @@ class LockInventory {
 
     public LockInventory(CpuLayout cpuLayout) {
         this(cpuLayout, () -> {
-            BitSet allowed = Affinity.getAffinity();
+            // Use BASE_AFFINITY (the process mask) so a temporarily pinned parent or child thread
+            // does not hide other reservable CPUs from PerformanceCpuOrder.
+            BitSet allowed = AffinityLock.BASE_AFFINITY;
             return LinuxCpuCapabilities.read(allowed == null ? new BitSet() : allowed);
         }, () -> NumaLocality.read(Paths.get("/sys")));
     }
