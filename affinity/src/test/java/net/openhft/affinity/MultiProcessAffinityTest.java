@@ -11,13 +11,18 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -71,45 +76,138 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
     }
 
     @Test
+    void lockFileFollowsTheNativeThreadThatBindsAReservation() throws Exception {
+        int cpu = AffinityLock.BASE_AFFINITY.nextSetBit(1);
+        assumeTrue(cpu > 0 && cpu < Long.SIZE - 1);
+        Path dir = folder.toPath();
+        Process peer = JavaProcessBuilder.create(OwnerHandoff.class)
+                .withJvmArguments("-Djava.io.tmpdir=" + folder,
+                        "-Daffinity.reserved=" + BigInteger.ONE.shiftLeft(cpu).toString(16))
+                .withProgramArguments(dir.toString(), Integer.toString(cpu)).start();
+        try {
+            List<String> reservation = checkOwner(dir, cpu, "reserved");
+            assertEquals(reservation.get(3).substring("acquiredAt=".length()),
+                    reservation.get(4).substring("ownerSince=".length()));
+            Files.createFile(dir.resolve("bind"));
+            List<String> bound = checkOwner(dir, cpu, "bound");
+            assertNotEquals(reservation.get(2), bound.get(2));
+            assertEquals(reservation.get(1), bound.get(1));
+            assertEquals(reservation.get(3), bound.get(3));
+            assertTrue(java.time.Instant.parse(bound.get(4).substring("ownerSince=".length()))
+                    .isAfter(java.time.Instant.parse(reservation.get(4).substring("ownerSince=".length()))));
+            try (AffinityLock contender = AffinityLock.acquireLock(new int[]{cpu})) {
+                assertFalse(contender.isBound());
+            }
+            Files.createFile(dir.resolve("release"));
+            waitForProcessToEnd(10, "owner handoff", peer);
+            try (AffinityLock contender = AffinityLock.acquireLock(new int[]{cpu})) {
+                assertEquals(cpu, contender.cpuId());
+                assertTrue(contender.isBound());
+            }
+        } finally {
+            peer.destroyForcibly();
+            peer.waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static List<String> checkOwner(Path dir, int cpu, String phase) throws Exception {
+        awaitFile(dir.resolve(phase));
+        List<String> owner = Files.readAllLines(dir.resolve("cpu-" + cpu + ".lock"));
+        List<String> expected = Files.readAllLines(dir.resolve(phase + ".owner"));
+        assertEquals(expected.get(0), owner.get(0));
+        assertFalse(owner.get(1).isEmpty());
+        assertEquals("tid=" + expected.get(1), owner.get(2));
+        assertEquals(Integer.parseInt(owner.get(0)), LockCheck.getProcessForCpu(cpu));
+        assertTrue(new File("/proc/" + expected.get(0) + "/task/" + expected.get(1)).isDirectory());
+        assertEquals("acquiredAt=" + expected.get(2), owner.get(3));
+        assertEquals("ownerSince=" + expected.get(3), owner.get(4));
+        return owner;
+    }
+
+    private static void awaitFile(Path path) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!Files.exists(path)) {
+            if (System.nanoTime() >= deadline)
+                throw new IOException("Timed out waiting for " + path);
+            Thread.sleep(10);
+        }
+    }
+
+    static class OwnerHandoff {
+        public static void main(String[] args) throws Exception {
+            Path dir = new File(args[0]).toPath();
+            try (AffinityLock lock = AffinityLock.acquireLock(false)) {
+                assertEquals(Integer.parseInt(args[1]), lock.cpuId());
+                publishOwner(dir, "reserved", lock);
+                awaitFile(dir.resolve("bind"));
+                FutureTask<Void> transfer = new FutureTask<>(() -> {
+                    Thread.currentThread().interrupt();
+                    lock.bind();
+                    assertTrue(Thread.interrupted());
+                    try {
+                        publishOwner(dir, "bound", lock);
+                        awaitFile(dir.resolve("release"));
+                    } finally {
+                        lock.release();
+                    }
+                    return null;
+                });
+                new Thread(transfer, "bound-worker").start();
+                transfer.get(15, TimeUnit.SECONDS);
+            }
+        }
+
+        private static void publishOwner(Path dir, String phase, AffinityLock lock) throws IOException {
+            ReservationOwner owner = lock.reservationOwner().get();
+            assertSame(owner, AffinityLock.currentThreadReservation().get());
+            assertEquals(lock.cpuId(), owner.cpuId());
+            assertEquals(LockCheck.getPID(), owner.processId());
+            assertEquals(Affinity.getThreadId(), owner.nativeThreadId());
+            Files.write(dir.resolve(phase + ".owner"), java.util.Arrays.asList(
+                    Long.toString(owner.processId()), Integer.toString(owner.nativeThreadId()),
+                    owner.acquiredAt().toString(), owner.ownerSince().toString()));
+            Files.createFile(dir.resolve(phase));
+        }
+    }
+
+    @Test
     void shouldAllocateCoresCorrectlyUnderContention() throws InterruptedException {
         final int numberOfLockers = Math.max(2, Math.min(12, Runtime.getRuntime().availableProcessors())) / 2;
-        List<Process> lockers = new ArrayList<>();
+        List<DrainedProcess> lockers = new ArrayList<>();
         LOGGER.info("Running test with {} locker processes", numberOfLockers);
         for (int i = 0; i < numberOfLockers; i++) {
-            lockers.add(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
+            lockers.add(DrainedProcess.start(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
                     .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
-                    .withProgramArguments("last", "30", "2").start());
+                    .withProgramArguments("last", "30", "2").start()));
         }
         for (int i = 0; i < numberOfLockers; i++) {
-            final Process process = lockers.get(i);
-            waitForProcessToEnd(20, "Locking process", process);
+            waitForProcessToEnd(20, "Locking process", lockers.get(i));
         }
     }
 
     @Test
     void shouldAllocateCoresCorrectlyUnderContentionWithFailures() throws InterruptedException {
         final int numberOfLockers = Math.max(2, Math.min(12, Runtime.getRuntime().availableProcessors())) / 2;
-        List<Process> lockers = new ArrayList<>();
+        List<DrainedProcess> lockers = new ArrayList<>();
         LOGGER.info("Running test with {} locker processes", numberOfLockers);
-        Process lockFileDropper = JavaProcessBuilder.create(LockFileDropper.class).start();
+        DrainedProcess lockFileDropper = DrainedProcess.start(JavaProcessBuilder.create(LockFileDropper.class).start());
         for (int i = 0; i < numberOfLockers; i++) {
-            lockers.add(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
+            lockers.add(DrainedProcess.start(JavaProcessBuilder.create(RepeatedAffinityLocker.class)
                     .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
-                    .withProgramArguments("last", "30", "2").start());
+                    .withProgramArguments("last", "30", "2").start()));
         }
         for (int i = 0; i < numberOfLockers; i++) {
-            final Process process = lockers.get(i);
-            waitForProcessToEnd(20, "Locking process", process);
+            waitForProcessToEnd(20, "Locking process", lockers.get(i));
         }
-        lockFileDropper.destroy();
+        lockFileDropper.process.destroy();
         waitForProcessToEnd(5, "Lock file droppper", lockFileDropper);
     }
 
     @Test
     void shouldBeAbleToAcquireLockLeftByOtherProcess() throws InterruptedException {
-        final Process process = JavaProcessBuilder.create(AffinityLockerThatDoesNotReleaseProcess.class)
+        final DrainedProcess process = DrainedProcess.start(JavaProcessBuilder.create(AffinityLockerThatDoesNotReleaseProcess.class)
                 .withJvmArguments("-Djava.io.tmpdir=" + folder.getAbsolutePath())
-                .withProgramArguments("last").start();
+                .withProgramArguments("last").start());
         waitForProcessToEnd(5, "Locking process", process);
         // We should be able to acquire the lock despite the other process not explicitly releasing it
         try (final AffinityLock acquired = AffinityLock.acquireLock("last")) {
@@ -118,17 +216,75 @@ class MultiProcessAffinityTest extends BaseAffinityTest {
     }
 
     private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, Process process) throws InterruptedException {
-        waitForProcessToEnd(timeToWaitSeconds, processDescription, process, true);
+        waitForProcessToEnd(timeToWaitSeconds, processDescription, DrainedProcess.start(process), true);
     }
 
     private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, Process process, boolean checkExitCode) throws InterruptedException {
-        if (!process.waitFor(timeToWaitSeconds, TimeUnit.SECONDS)) {
-            JavaProcessBuilder.printProcessOutput(processDescription, process);
+        waitForProcessToEnd(timeToWaitSeconds, processDescription, DrainedProcess.start(process), checkExitCode);
+    }
+
+    private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, DrainedProcess drained) throws InterruptedException {
+        waitForProcessToEnd(timeToWaitSeconds, processDescription, drained, true);
+    }
+
+    private void waitForProcessToEnd(int timeToWaitSeconds, String processDescription, DrainedProcess drained, boolean checkExitCode) throws InterruptedException {
+        if (!drained.process.waitFor(timeToWaitSeconds, TimeUnit.SECONDS)) {
+            drained.logOutput(processDescription);
             fail(processDescription + " didn't end in time");
         }
-        if (checkExitCode && process.exitValue() != 0) {
-            JavaProcessBuilder.printProcessOutput(processDescription, process);
-            fail(processDescription + " failed, see output above (exit value " + process.exitValue() + ")");
+        if (checkExitCode && drained.process.exitValue() != 0) {
+            drained.logOutput(processDescription);
+            fail(processDescription + " failed, see output above (exit value " + drained.process.exitValue() + ")");
+        }
+    }
+
+    private static final class DrainedProcess {
+        final Process process;
+        final ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        final Thread outThread;
+        final Thread errThread;
+
+        private DrainedProcess(Process process) {
+            this.process = process;
+            this.outThread = startDrain(process.getInputStream(), stdout, "mp-affinity-stdout");
+            this.errThread = startDrain(process.getErrorStream(), stderr, "mp-affinity-stderr");
+        }
+
+        static DrainedProcess start(Process process) {
+            return new DrainedProcess(process);
+        }
+
+        private static Thread startDrain(InputStream in, ByteArrayOutputStream out, String name) {
+            Thread t = new Thread(() -> {
+                byte[] buf = new byte[4096];
+                try {
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        synchronized (out) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            }, name);
+            t.setDaemon(true);
+            t.start();
+            return t;
+        }
+
+        void logOutput(String processName) throws InterruptedException {
+            outThread.join(1_000);
+            errThread.join(1_000);
+            String outStr;
+            String errStr;
+            synchronized (stdout) {
+                outStr = new String(stdout.toByteArray(), StandardCharsets.UTF_8);
+            }
+            synchronized (stderr) {
+                errStr = new String(stderr.toByteArray(), StandardCharsets.UTF_8);
+            }
+            LOGGER.info("\n Output for {}\n stdout:\n{} stderr:\n{}", processName, outStr, errStr);
         }
     }
 
