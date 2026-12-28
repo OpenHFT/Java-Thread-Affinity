@@ -3,6 +3,8 @@
  */
 package net.openhft.affinity.lockchecker;
 
+import net.openhft.affinity.ReservationOwner;
+
 import java.io.IOException;
 
 /**
@@ -26,6 +28,16 @@ public interface LockChecker {
      * multiple locks for the same core
      */
     boolean obtainLock(int id, int id2, String metaInfo) throws IOException;
+
+    /** Update diagnostic metadata when a reserved CPU is bound by a different thread. */
+    default void updateOwner(int id, int id2, String metaInfo) throws IOException {
+        // Implementations without owner metadata have no work to do.
+    }
+
+    /** In-memory record, or null when the checker has no ownership information. */
+    default ReservationOwner owner(int id) {
+        return null;
+    }
 
     boolean releaseLock(int id);
 

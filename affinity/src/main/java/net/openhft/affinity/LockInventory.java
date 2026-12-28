@@ -8,6 +8,7 @@ import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Optional;
 import java.io.IOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.util.Arrays;
@@ -255,6 +256,12 @@ class LockInventory {
         return acquireLock(bind, cpuId, strategies);
     }
 
+    // Reserving without binding still owns every sibling and must release all their file locks.
+    final synchronized void assignWholeCore(int logicalCoreID) {
+        for (AffinityLock lock : physicalCoreLocks.get(toPhysicalCore(logicalCoreID)))
+            lock.assignedThread = Thread.currentThread();
+    }
+
     public final synchronized void bindWholeCore(int logicalCoreID) {
         if (logicalCoreID < 0) {
             LOGGER.warn("Can't bind core since it was not possible to reserve it!");
@@ -296,6 +303,26 @@ class LockInventory {
         }
         if (resetAffinity)
             Affinity.resetToBaseAffinity();
+    }
+
+    // The caller holds this inventory's monitor during a handoff.
+    void transferSibling(int sibling) {
+        logicalCoreLocks[sibling].assignedThread = Thread.currentThread();
+    }
+
+    synchronized Optional<ReservationOwner> currentThreadReservation() {
+        ReservationOwner owned = null;
+        for (AffinityLock lock : logicalCoreLocks) {
+            if (lock.assignedThread != Thread.currentThread())
+                continue;
+            ReservationOwner next = LockCheck.owner(lock.cpuId());
+            if (next == null)
+                continue;
+            if (owned != null && next != owned)
+                return Optional.empty();
+            owned = next;
+        }
+        return Optional.ofNullable(owned);
     }
 
     public final synchronized String dumpLocks() {
