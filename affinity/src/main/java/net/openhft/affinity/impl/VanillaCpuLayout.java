@@ -100,35 +100,56 @@ public class VanillaCpuLayout implements CpuLayout {
         }
     }
 
+    /**
+     * Reads each numbered processor block, including a final block with no blank terminator.
+     * Global information before or after those blocks does not describe another processor.
+     * Files without processor markers retain the legacy blank-line layout.
+     */
     @NotNull
     public static VanillaCpuLayout fromCpuInfo(InputStream is) throws IOException {
         BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
         String line;
         List<CpuInfo> cpuDetails = new ArrayList<>();
-        CpuInfo details = new CpuInfo();
         Map<String, Integer> threadCount = new LinkedHashMap<>();
-
+        boolean numberedLayout = false;
+        boolean processorBlock = false;
+        int socketId = 0;
+        Integer coreId = null;
         while ((line = br.readLine()) != null) {
             if (line.trim().isEmpty()) {
-                String key = details.socketId + "," + details.coreId;
-                Integer count = threadCount.get(key);
-                if (count == null)
-                    threadCount.put(key, count = 1);
-                else
-                    threadCount.put(key, count += 1);
-                details.threadId = count - 1;
-                cpuDetails.add(details);
-                details = new CpuInfo();
-                details.coreId = cpuDetails.size();
+                if (processorBlock || !numberedLayout)
+                    addCpu(cpuDetails, threadCount, socketId, coreId);
+                processorBlock = false;
+                socketId = 0;
+                coreId = null;
                 continue;
             }
             String[] words = line.split("\\s*:\\s*", 2);
-            if (words[0].equals("physical id"))
-                details.socketId = parseInt(words[1]);
-            else if (words[0].equals("core id"))
-                details.coreId = parseInt(words[1]);
+            if (words[0].equals("processor") && words.length == 2) {
+                if (!numberedLayout) {
+                    // Earlier unnumbered blocks were global information.
+                    cpuDetails.clear();
+                    threadCount.clear();
+                    numberedLayout = true;
+                }
+                processorBlock = true;
+            } else if (words[0].equals("physical id")) {
+                socketId = parseInt(words[1]);
+            } else if (words[0].equals("core id")) {
+                coreId = parseInt(words[1]);
+            }
         }
+        if (processorBlock)
+            addCpu(cpuDetails, threadCount, socketId, coreId);
         return new VanillaCpuLayout(cpuDetails);
+    }
+
+    private static void addCpu(List<CpuInfo> cpus, Map<String, Integer> threadCount, int socketId, Integer coreId) {
+        int core = coreId == null ? cpus.size() : coreId;
+        String key = socketId + "," + core;
+        int thread = threadCount.getOrDefault(key, 0);
+        cpus.add(new CpuInfo(socketId, core, thread));
+        threadCount.put(key, thread + 1);
     }
 
     @Override
