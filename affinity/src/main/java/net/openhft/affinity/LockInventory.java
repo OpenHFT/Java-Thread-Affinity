@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Optional;
 import java.io.IOException;
 import java.nio.channels.ClosedByInterruptException;
+import java.util.BitSet;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.TreeMap;
@@ -271,6 +272,28 @@ class LockInventory {
     // The caller holds this inventory's monitor during a handoff.
     void transferSibling(int sibling) {
         logicalCoreLocks[sibling].assignedThread = Thread.currentThread();
+    }
+
+    synchronized boolean clearInheritedAffinity() {
+        BitSet current = Affinity.getAffinity();
+        if (current == null || current.cardinality() != 1)
+            return false;
+        Thread currentThread = Thread.currentThread();
+        BitSet eligible = (BitSet) AffinityLock.BASE_AFFINITY.clone();
+        for (AffinityLock lock : logicalCoreLocks) {
+            Thread owner = lock.assignedThread;
+            if (lock.isBound() && currentThread.equals(owner))
+                return false;
+            if (owner != null && owner.isAlive()) {
+                eligible.clear(lock.cpuId());
+                if (lock.reservedSibling() > 0)
+                    eligible.clear(lock.reservedSibling());
+            }
+        }
+        if (eligible.isEmpty() || eligible.equals(current))
+            return false;
+        Affinity.setAffinity(eligible);
+        return true;
     }
 
     synchronized Optional<ReservationOwner> currentThreadReservation() {
