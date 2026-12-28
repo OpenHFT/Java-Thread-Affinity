@@ -13,13 +13,21 @@ import java.util.TreeMap;
 public final class CpuCapabilitySnapshot {
     private final Map<Integer, CpuCapability> cpus;
     private final List<String> diagnostics;
+    private final boolean bothPmuListsAbsent;
 
     CpuCapabilitySnapshot(Map<Integer, CpuCapability> cpus, List<String> diagnostics) {
+        this(cpus, diagnostics, false);
+    }
+
+    CpuCapabilitySnapshot(Map<Integer, CpuCapability> cpus, List<String> diagnostics, boolean bothPmuListsAbsent) {
         this.cpus = Collections.unmodifiableMap(new TreeMap<>(cpus));
         this.diagnostics = Collections.unmodifiableList(new ArrayList<>(diagnostics));
+        this.bothPmuListsAbsent = bothPmuListsAbsent;
     }
 
     /** Keys are actual logical CPU IDs, including holes in sparse topologies. */
     public Map<Integer, CpuCapability> cpus() { return cpus; }
     public List<String> diagnostics() { return diagnostics; }
+    /** True only when online CPUs loaded cleanly and both hybrid PMU files were strictly absent (NoSuchFileException). */
+    boolean bothPmuListsAbsent() { return bothPmuListsAbsent; }
 }
