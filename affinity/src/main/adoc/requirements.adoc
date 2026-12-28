@@ -79,6 +79,7 @@ The library abstracts OS-specific details, providing a unified Java API.
 ** `AffinityLock.acquireLock(boolean bind)`
 ** `AffinityLock.acquireLock(int cpuId)`
 ** `AffinityLock.acquireLock(String desc)` (e.g., "last", "last-N", "N", "any", "none", "csv:1,2,3")
+** `AffinityLock.acquireLockLastMinus(int n)` accepts `1..PROCESSORS - 1` (keeping CPU `0` reserved), picking the last performance CPU first on hybrid topologies (or `PROCESSORS - n` on uniform topologies); `"last-N"` and `acquireLockLastMinus(N + 1)` name the same positive CPU.
 * *FR6.2*: The system _shall_ provide a mechanism to acquire an exclusive lock on an entire physical core (including all its logical CPUs/hyper-threads).
 ** `AffinityLock.acquireCore()`
 ** `AffinityLock.acquireCore(boolean bind)`
