@@ -31,6 +31,11 @@ class CpuCapabilitiesCliTest {
         assertTrue(first.contains("8\tPERFORMANCE\tOS_REPORTED"));
         assertTrue(first.contains("\t4800000\t"));
         assertFalse(first.contains("2\tPERFORMANCE")); assertFalse(first.contains("9\t"));
+        assertFalse(first.contains("reservation_status"));
+        String extra = run(0, "--allowed", "8-9", "--sysfs-root", root.toString(),
+                "--lock-dir", root.toString(), "--show-locks");
+        assertTrue(extra.contains("frequency_source\treservation_status\towner_pid"));
+        assertTrue(extra.contains("\tno-record\tunknown"));
         assertEquals(first, run(0, "--allowed", "8-9", "--sysfs-root", root.toString()));
     }
     @Test void unknownDiagnosticsAndEscapedSources() throws Exception {
@@ -59,6 +64,7 @@ class CpuCapabilitiesCliTest {
     }
     @Test void argumentsAndMissingOnlineHaveDifferentStatus() throws Exception {
         assertTrue(run(2, "--allowed", "bad").contains("argument_error"));
+        run(2, "--allowed", "8", "--lock-dir", root.toString());
         run(2); run(2, "--allowed", ""); run(2, "--unknown", "8");
         assertTrue(run(3, "--allowed", "8", "--sysfs-root", root.toString()).contains("status\tincomplete"));
         assertTrue(run(0, "--help").contains("Usage:"));
@@ -76,6 +82,11 @@ class CpuCapabilitiesCliTest {
         // Explicit --allow-homogeneous exits 0 with status=homogeneous when both PMU files do not exist
         String homOut = run(0, "--allowed", "0-1", "--sysfs-root", homRoot.toString(), "--allow-homogeneous");
         assertTrue(homOut.contains("status\thomogeneous"));
+
+        String withLocks = run(0, "--show-locks", "--allow-homogeneous", "--lock-dir", homRoot.toString(),
+                "--sysfs-root", homRoot.toString(), "--allowed", "0-1");
+        assertTrue(withLocks.contains("status\thomogeneous"));
+        assertTrue(withLocks.contains("\tno-record\tunknown"));
     }
 
     @Test void allowHomogeneousRejectsSingleMissingMalformedConflictingUncoveredAndBadFreq(@TempDir Path cases) throws Exception {
