@@ -3,6 +3,7 @@
  */
 package net.openhft.affinity;
 
+import net.openhft.affinity.impl.VanillaCpuLayout;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.CleanupMode;
@@ -32,8 +33,8 @@ public class BaseAffinityTest {
     }
 
     public void restoreTmpDirectoryAndReleaseAllLocks() {
-        // don't leave any locks locked
-        for (int i = 0; i < AffinityLock.PROCESSORS; i++) {
+        // Release across all supported synthetic layout CPU IDs (not just host AffinityLock.PROCESSORS)
+        for (int i = 0; i < VanillaCpuLayout.MAX_CPUS_SUPPORTED; i++) {
             LockCheck.releaseLock(i);
         }
         System.setProperty("java.io.tmpdir", originalTmpDir);
