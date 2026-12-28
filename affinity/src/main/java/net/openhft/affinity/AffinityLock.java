@@ -458,6 +458,8 @@ public class AffinityLock implements Closeable {
         return reservedSibling;
     }
 
+    final boolean reservable() { return reservable; }
+
     final boolean canReserve(boolean specified) {
 
         if (!specified && !reservable)
